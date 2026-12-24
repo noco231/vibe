@@ -10,4 +10,4 @@ const firebaseConfig = {
 
 firebase.initializeApp(firebaseConfig);
 window.auth = firebase.auth();
-window.db = firebase.database();
+if (firebase.database) window.db = firebase.database();

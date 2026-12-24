@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru">
 <head>
+  <link rel="preconnect" href="https://www.gstatic.com">
   <script src="scripts/theme.js"></script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
@@ -10,14 +11,15 @@
   <meta name="theme-color" content="#4f7cf7">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
 
-  <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+  <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" async></script>
   <script>
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal) {
       await OneSignal.init({
         appId: "2d956226-2dc7-44d7-bcaa-55bb7ec14fb9",
         allowLocalhostAsSecureOrigin: true,
-        serviceWorkerPath: "/sw.js",
+        serviceWorkerPath: new URL("push/OneSignalSDKWorker.js", location.href).pathname.slice(1),
+        serviceWorkerParam: { scope: new URL("push/", location.href).pathname },
         notifyButton: { enable: false }
       });
     });
@@ -27,7 +29,7 @@
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
         navigator.serviceWorker.register("./sw.js")
-          .then((reg) => console.log("✅ Service Worker зарегистрирован:", reg.scope))
+          .then((reg) => console.log("✅ Service Worker зарегистрирован:", reg?.scope))
           .catch((err) => console.warn("❌ Ошибка SW:", err));
       });
     }

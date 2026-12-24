@@ -20,7 +20,7 @@ auth.onAuthStateChanged(user => {
   if (!user) return;
   currentUser = user;
 
-  if (!chatId) {
+  if (!/^-[\w-]{19}$/.test(chatId || "")) {
     alert("Чат не указан");
     window.location.href = "chat.html";
     return;
@@ -45,7 +45,7 @@ function loadChatInfo() {
     groupNameEl.textContent = info.name || "Без названия";
 
     // Аватарка
-    if (info.avatarBase64) {
+    if (safeAvatar(info.avatarBase64)) {
       groupAvatarEl.style.backgroundImage = `url(${info.avatarBase64})`;
       groupAvatarEl.style.backgroundSize = "cover";
       groupAvatarEl.style.backgroundPosition = "center";
@@ -81,9 +81,9 @@ function renderMembers(info) {
   membersCountEl.textContent = `(${uids.length})`;
 
   uids.forEach(uid => {
-    const u = window.allUsersCache?.[uid] || {};
-    db.ref("users/" + uid).once("value").then(snap => {
-      const user = snap.val() || {};
+    const div = document.createElement("div");
+    membersListEl.appendChild(div);
+    readProfile(uid, ["nick", "email", "avatarBase64"]).then(user => {
       const displayName = user.nick || user.email || "?";
       const letter = displayName[0].toUpperCase();
       const hue = [...uid].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
@@ -94,17 +94,17 @@ function renderMembers(info) {
         : `background:linear-gradient(135deg,hsl(${hue},70%,55%),hsl(${(hue+40)%360},70%,45%));`;
       const avatarText = user.avatarBase64 ? "" : letter;
 
-      const div = document.createElement("div");
+
       div.className = "create-member";
       div.innerHTML = `
-        <div class="create-member-avatar" style="${avatarStyle}">${avatarText}</div>
+        <div class="create-member-avatar" style="${avatarStyle}">${escapeHtml(avatarText)}</div>
         <div class="create-member-name">
           ${escapeHtml(displayName)}
           ${uid === currentUser.uid ? " (Вы)" : ""}
         </div>
         ${isAdmin ? '<span class="admin-badge">👑</span>' : ''}
       `;
-      membersListEl.appendChild(div);
+
     });
   });
 }

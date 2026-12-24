@@ -56,10 +56,6 @@ const replyNameEl  = document.getElementById("replyName");
 const replyTextEl  = document.getElementById("replyText");
 const replyCloseEl = document.getElementById("replyClose");
 
-// Drawer
-const drawerEmail  = document.getElementById("drawerEmail");
-const drawerAvatar = document.getElementById("drawerAvatar");
-
 // Профиль собеседника
 const peerInfoBlock = document.getElementById("peerInfoBlock");
 
@@ -95,9 +91,7 @@ const MAX_RECORD_SECONDS = 15;
 let currentUser = null;
 let currentPeer = null;
 let messagesRef = null;
-let messagesListener = null;
-let messagesChangedListener = null;
-let peerStatusRef = null;
+let stopHistory = null;
 let allUsers = {};
 let myChats = {};
 let replyTo = null;
@@ -126,65 +120,33 @@ auth.onAuthStateChanged(user => {
       }
     });
   }
-  db.ref("users/" + user.uid).once("value").then(snap => {
-    const data = snap.val() || {};
-    const display = data.nick || user.email;
-    if (drawerEmail) drawerEmail.textContent = display;
-    if (drawerAvatar) {
-      if (data.avatarBase64) {
-        drawerAvatar.style.backgroundImage = `url(${data.avatarBase64})`;
-        drawerAvatar.textContent = "";
-      } else {
-        drawerAvatar.style.backgroundImage = "";
-        drawerAvatar.textContent = (display || "?")[0].toUpperCase();
-      }
-    }
-  });
-
-  updateLastSeen();
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   heartbeatTimer = setInterval(updateLastSeen, 30000);
 
-  loadAllUsers();
   loadMyChats();
-        // Проверяем, пришёл ли пользователь по ссылке-приглашению
-  const urlParams = new URLSearchParams(window.location.search);
-  const joinFromUrl = urlParams.get("join");
-  const joinFromStorage = localStorage.getItem("pendingJoin");
-  const joinChatId = joinFromUrl || joinFromStorage;
-
-  if (joinChatId) {
-    setTimeout(() => {
-      joinChatById(joinChatId);
-      localStorage.removeItem("pendingJoin");
-    }, 1500);
-  }
-
-  const params = new URLSearchParams(window.location.search);
-  const openUid = params.get("open");
-  if (openUid) {
-    setTimeout(() => {
-      const u = allUsers[openUid];
-      if (u) {
-        const chatId = [currentUser.uid, openUid].sort().join("_");
-        openChatById(chatId, true);
-      }
-    }, 800);
-  }
+  const params = new URLSearchParams(location.search);
+  const join = params.get("join") || localStorage.getItem("pendingJoin");
+  localStorage.removeItem("pendingJoin");
+  const uid = params.get("open");
+  if (join && /^-[\w-]{19}$/.test(join)) joinChatById(join);
+  else if (validUid(uid) && uid !== user.uid) openChatById([user.uid, uid].sort().join("_"), true);
 });
 
 function updateLastSeen() {
-  if (!currentUser) return;
-  db.ref("users/" + currentUser.uid + "/lastSeen").set(Date.now());
+  if (!currentUser || document.hidden) return;
+  db.ref("users/" + currentUser.uid + "/lastSeen").set(firebase.database.ServerValue.TIMESTAMP);
+  updateHeader();
+  scheduleList();
 }
 
 // ============ ПЕЧАТАЕТ... ============
 function setTyping(isTyping) {
-  if (!currentPeer || !currentUser) return;
+  if (!currentPeer?.isPrivate || !currentUser) return;
   if (myTypingState === isTyping) return;
   myTypingState = isTyping;
-  db.ref("chats/" + currentPeer.chatId + "/typing/" + currentUser.uid)
-    .set(isTyping ? true : null);
+  const ref = db.ref("chats/" + currentPeer.chatId + "/typing/" + currentUser.uid);
+  if (isTyping) ref.onDisconnect().remove().catch(console.warn);
+  ref.set(isTyping ? true : null).catch(console.warn);
 }
 
 inputEl.addEventListener("input", () => {
@@ -198,13 +160,9 @@ inputEl.addEventListener("input", () => {
   typingTimeout = setTimeout(() => setTyping(false), 2000);
 });
 
-window.addEventListener("beforeunload", () => {
-  if (currentUser) {
-    db.ref("users/" + currentUser.uid + "/lastSeen").set(Date.now());
-  }
-  if (currentPeer && currentPeer.chatId) {
-    db.ref("chats/" + currentPeer.chatId + "/typing/" + currentUser.uid).remove();
-  }
+window.addEventListener("pagehide", () => {
+  setTyping(false);
+  if (mediaStream || previewUrl) closeCircleModal();
 });
 
 // ============ СТАТУС ============
@@ -236,48 +194,105 @@ function isOnline(lastSeen) {
 }
 
 // ============ ПОЛЬЗОВАТЕЛИ ============
-function loadAllUsers() {
-  db.ref("users").on("value", snapshot => {
-    allUsers = snapshot.val() || {};
-    if (currentUser) {
-      renderChatList();
-      if (currentPeer && currentPeer.isPrivate && currentPeer.uid) {
-        updatePeerStatus(currentPeer.uid);
-      }
-    }
+let listFrame;
+const subscriptions = new Map();
+function scheduleList() {
+  if (listFrame) return;
+  listFrame = requestAnimationFrame(() => {
+    listFrame = null;
+    syncSubscriptions();
+    renderChatList();
   });
+}
+
+function updateHeader() {
+  if (!currentPeer) return;
+  const {uid, chatId, isPrivate} = currentPeer;
+  const data = isPrivate ? allUsers[uid] || {} : chatInfoCache[chatId] || {};
+  const name = isPrivate ? data.nick || data.email || myChats[chatId]?.peerName || "Собеседник"
+    : data.name || myChats[chatId]?.chatName || "Группа";
+  currentPeer.name = peerNameEl.textContent = name;
+  const hue = [...(uid || chatId)].reduce((a,c) => a + c.charCodeAt(0), 0) % 360;
+  peerAvatarEl.textContent = data.avatarBase64 ? "" : name[0].toUpperCase();
+  peerAvatarEl.style.background = data.avatarBase64 ? "url(" + data.avatarBase64 + ") center/cover"
+    : `linear-gradient(135deg,hsl(${hue},70%,55%),hsl(${(hue+40)%360},70%,45%))`;
+  peerAvatarEl.style.opacity = "1";
+  if (isPrivate) {
+    if (currentPeer.typing) showTypingStatus();
+    else updatePeerStatusFromLastSeen(data.lastSeen);
+  } else {
+    peerStatusEl.textContent = (data.type === "channel" ? "📢 " : "👥 ") + Object.keys(data.members || {}).length + " участников";
+    peerStatusEl.style.color = "var(--text-dim)";
+  }
+  const canWrite = isPrivate || (data.members?.[currentUser.uid] && (data.type !== "channel" || data.admins?.[currentUser.uid]));
+  document.querySelector(".chat-footer").style.display = canWrite ? "flex" : "none";
+}
+
+function syncSubscriptions() {
+  const wanted = new Set(Object.keys(myChats).filter(id => !myChats[id].deleted));
+  if (currentPeer) wanted.add(currentPeer.chatId);
+  for (const [id, stop] of subscriptions) {
+    if (!wanted.has(id)) {
+      stop();
+      subscriptions.delete(id);
+      delete chatInfoCache[id];
+    }
+  }
+  for (const id of wanted) {
+    if (subscriptions.has(id)) continue;
+    const stops = [];
+    subscriptions.set(id, () => stops.forEach(stop => stop()));
+    function watch(path, apply) {
+      const ref = db.ref(path);
+      const listener = ref.on("value", snap => {
+        if (!subscriptions.has(id)) return;
+        apply(snap.val());
+        if (currentPeer?.chatId === id) updateHeader();
+        scheduleList();
+      }, console.warn);
+      stops.push(() => ref.off("value", listener));
+    }
+    if (!isPrivateChatId(id)) {
+      watch("chats/" + id + "/info", info => {
+        if (!info) { delete chatInfoCache[id]; return; }
+        info.avatarBase64 = safeAvatar(info.avatarBase64);
+        chatInfoCache[id] = info;
+      });
+      continue;
+    }
+    const uid = getPeerUidFromPrivateChatId(id);
+    if (!validUid(uid)) continue;
+    const profile = allUsers[uid] ||= {};
+    for (const field of profileFields) {
+      watch("users/" + uid + "/" + field, value => {
+        profile[field] = field === "avatarBase64" ? safeAvatar(value) : value;
+      });
+    }
+  }
 }
 
 function loadMyChats() {
-  db.ref("users/" + currentUser.uid + "/chats").on("value", snapshot => {
-    myChats = snapshot.val() || {};
-    renderChatList();
-
-    Object.keys(myChats).forEach(key => {
-      const chat = myChats[key] || {};
-      if (chat.chatType === "group" || chat.chatType === "channel") {
-        loadChatInfo(key);
-      } else {
-        db.ref("chats/" + key + "/info").once("value").then(snap => {
-          if (snap.exists()) {
-            chatInfoCache[key] = snap.val();
-            renderChatList();
-          }
-        });
-      }
-    });
-  });
-}
-
-function loadChatInfo(chatId) {
-  if (chatInfoCache[chatId] && chatInfoCache[chatId]._loaded) return;
-  db.ref("chats/" + chatId + "/info").on("value", snap => {
-    if (snap.exists()) {
-      const info = snap.val();
-      info._loaded = true;
-      chatInfoCache[chatId] = info;
-      renderChatList();
+  const ref = db.ref("users/" + currentUser.uid + "/chats");
+  const receive = snap => {
+    const id = snap.key;
+    myChats[id] = snap.val();
+    // Старые версии пересылали сообщения в правильную ветку, но сохраняли
+    // превью под UID. Открываем общую историю по каноническому ключу.
+    if (validUid(id) && id !== currentUser.uid) {
+      const canonical = [currentUser.uid, id].sort().join("_");
+      if (snap.exists() && !myChats[canonical]) myChats[canonical] = snap.val();
+      delete myChats[id];
     }
+    scheduleList();
+  };
+  ref.on("child_added", receive);
+  ref.on("child_changed", receive);
+  ref.on("child_removed", snap => {
+    delete myChats[snap.key];
+    scheduleList();
+  });
+  ref.once("value").then(scheduleList).catch(() => {
+    countEl.textContent = "Не удалось загрузить чаты";
   });
 }
 
@@ -296,7 +311,8 @@ function getPeerUidFromPrivateChatId(chatId) {
 
 // ============ СПИСОК ЧАТОВ ============
 function renderChatList() {
-  chatListEl.innerHTML = "";
+  const existing = new Map([...chatListEl.children].map(el => [el.dataset.chatId, el]));
+  const ordered = [];
 
   const chatEntries = Object.entries(myChats)
     .filter(([chatId, chat]) => !chat.deleted)   // ← пропускаем удалённые
@@ -320,9 +336,19 @@ function renderChatList() {
   }
 
   chatEntries.forEach(([chatId, chat]) => {
+    const old = existing.get(chatId);
+    const profile = (isPrivateChatId(chatId) ? allUsers[getPeerUidFromPrivateChatId(chatId)] : chatInfoCache[chatId]) || {};
+    const state = [chat, currentPeer?.chatId === chatId, profile.nick, profile.email, profile.name, profile.avatarBase64, !!isOnline(profile.lastSeen)];
+    if (old && state.every((v, i) => v === old.rowState[i])) {
+      ordered.push(old);
+      return;
+    }
     const li = document.createElement("li");
+    li.rowState = state;
+
     li.className = "chat-item";
     li.dataset.chatId = chatId;
+    li.classList.toggle("active", currentPeer?.chatId === chatId);
     if (chat.pinned) li.classList.add("pinned");
     if (chat.blocked) li.classList.add("blocked");
 
@@ -359,11 +385,11 @@ function renderChatList() {
 
     const lastMsg = (chat.lastMessage || "").slice(0, 40) || "нет сообщений";
     const timeStr = chat.lastTime ? formatTime(chat.lastTime) : "";
-    const unread = chat.unread || 0;
+    const unread = Number(chat.unread) || 0;
     const unreadBadge = unread > 0 ? `<span class="unread-badge">${unread > 99 ? "99+" : unread}</span>` : "";
 
     li.innerHTML = `
-      <div class="avatar" style="${avatarStyle}">${avatarText}${onlineDot}</div>
+      <div class="avatar" style="${avatarStyle}">${escapeHtml(avatarText)}${onlineDot}</div>
       <div class="chat-info">
         <div class="chat-name">${escapeHtml(displayName)}</div>
         <div class="chat-last">${escapeHtml(lastMsg)}</div>
@@ -378,8 +404,7 @@ function renderChatList() {
         li.dataset.longPressed = "false";
         return;
       }
-      const avatarEl = li.querySelector(".avatar");
-      openChatById(chatId, isPrivate, avatarEl);
+      openChatById(chatId, isPrivate);
     });
 
     const startPress = () => {
@@ -404,8 +429,14 @@ function renderChatList() {
     li.addEventListener("mouseleave", cancelPress);
     li.addEventListener("contextmenu", e => e.preventDefault());
 
-    chatListEl.appendChild(li);
+    ordered.push(li);
   });
+  // Leave unchanged rows in place to preserve scrolling and touch gestures.
+  ordered.forEach((row, i) => {
+    const current = chatListEl.children[i];
+    if (row !== current) chatListEl.insertBefore(row, current || null);
+  });
+  while (chatListEl.children.length > ordered.length) chatListEl.lastChild.remove();
 
   countEl.textContent = `(${chatEntries.length} ${chatEntries.length === 1 ? "чат" : "чатов"})`;
 }
@@ -468,6 +499,12 @@ const chatSearchCount = document.getElementById("chatSearchCount");
 const chatSearchPrev  = document.getElementById("chatSearchPrev");
 const chatSearchNext  = document.getElementById("chatSearchNext");
 const chatSearchClose = document.getElementById("chatSearchClose");
+const searchOlder = document.createElement("button");
+searchOlder.className = "history-more";
+searchOlder.textContent = "Ранее";
+searchOlder.title = "Загрузить ещё 40 сообщений для поиска";
+searchOlder.onclick = () => messagesEl.querySelector(".history-more")?.click();
+chatSearchPanel.insertBefore(searchOlder, chatSearchPrev);
 
 let chatSearchMatches = [];
 let chatSearchIndex = 0;
@@ -518,15 +555,10 @@ chatSearchPrev.addEventListener("click", prevMatch);
 chatSearchNext.addEventListener("click", nextMatch);
 
 function clearSearchHighlights() {
-  // Убираем подсветку из всех сообщений
-  document.querySelectorAll(".message .text, .message .msg-reply-text").forEach(el => {
-    if (el.dataset.originalHtml !== undefined) {
-      el.innerHTML = el.dataset.originalHtml;
-      delete el.dataset.originalHtml;
-    }
-  });
-  document.querySelectorAll(".msg-highlight").forEach(el => {
+  messagesEl.querySelectorAll(".msg-highlight").forEach(el => {
+    const parent = el.parentNode;
     el.replaceWith(document.createTextNode(el.textContent));
+    parent.normalize();
   });
 }
 
@@ -571,14 +603,25 @@ function runChatSearch(query) {
 }
 
 function highlightInEl(el, regex) {
-  // Сохраняем оригинал
-  if (el.dataset.originalHtml === undefined) {
-    el.dataset.originalHtml = el.innerHTML;
-  }
-  const html = el.dataset.originalHtml;
-
-  // Разбиваем по совпадениям только в текстовых узлах
-  el.innerHTML = html.replace(regex, (match) => `<span class="msg-highlight">${match}</span>`);
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach(node => {
+    const text = node.data;
+    const fragment = document.createDocumentFragment();
+    let last = 0;
+    for (const match of text.matchAll(regex)) {
+      const span = document.createElement("span");
+      span.className = "msg-highlight";
+      span.textContent = match[0];
+      fragment.append(text.slice(last, match.index), span);
+      last = match.index + match[0].length;
+    }
+    if (last) {
+      fragment.append(text.slice(last));
+      node.replaceWith(fragment);
+    }
+  });
 }
 
 function focusMatch(index) {
@@ -601,7 +644,7 @@ function updateSearchNav() {
   const has = chatSearchMatches.length > 0;
   chatSearchPrev.disabled = !has;
   chatSearchNext.disabled = !has;
-  if (!has) chatSearchCount.textContent = "";
+  if (!has) chatSearchCount.textContent = chatSearchInput.value.trim().length >= 2 ? "0" : "";
 }
 
 function nextMatch() {
@@ -659,7 +702,10 @@ menuDelete.addEventListener("click", async () => {
   // ==== ЛИЧНЫЙ ЧАТ ====
   if (isPrivate) {
     if (!confirm(`Удалить чат с ${displayName}?`)) return;
-    db.ref("users/" + currentUser.uid + "/chats/" + chatId).remove();
+    const path = "users/" + currentUser.uid + "/chats/";
+    const peerUid = getPeerUidFromPrivateChatId(chatId);
+    db.ref().update({[path + chatId]: null, [path + peerUid]: null}).catch(console.warn);
+    if (currentPeer?.chatId === chatId) backBtn.click();
     closeChatMenu();
     return;
   }
@@ -667,7 +713,6 @@ menuDelete.addEventListener("click", async () => {
   // ==== ГРУППА / КАНАЛ ====
   const info = chatInfoCache[chatId] || {};
   const isAdmin = info.admins && info.admins[currentUser.uid];
-  const isCreator = info.createdBy === currentUser.uid;
 
   // Если не админ — только «скрыть у себя»
   if (!isAdmin) {
@@ -678,6 +723,7 @@ menuDelete.addEventListener("click", async () => {
       lastTime: 0,
       unread: 0
     });
+    if (currentPeer?.chatId === chatId) backBtn.click();
     closeChatMenu();
     return;
   }
@@ -698,6 +744,7 @@ menuDelete.addEventListener("click", async () => {
       lastTime: 0,
       unread: 0
     });
+    if (currentPeer?.chatId === chatId) backBtn.click();
     closeChatMenu();
     return;
   }
@@ -721,8 +768,7 @@ menuDelete.addEventListener("click", async () => {
 
     // Закрываем чат, если он открыт
     if (currentPeer && currentPeer.chatId === chatId) {
-      currentPeer = null;
-      showListScreen();
+      backBtn.click();
     }
   } catch (err) {
     console.error(err);
@@ -737,20 +783,35 @@ searchBtn.addEventListener("click", () => {
   else { searchInput.value = ""; searchResults.innerHTML = ""; }
 });
 
+let searchTimer;
+let searchVersion = 0;
 searchInput.addEventListener("input", () => {
-  const query = searchInput.value.trim().toLowerCase();
-  searchResults.innerHTML = "";
-  if (!query || query.length < 2) {
-    if (query.length > 0) searchResults.innerHTML = `<div class="search-empty">Введи хотя бы 2 символа</div>`;
-    return;
-  }
-  const found = Object.entries(allUsers).filter(([uid, u]) => {
-    if (uid === currentUser.uid) return false;
-    return (u.email || "").toLowerCase().includes(query) ||
-           (u.nick || "").toLowerCase().includes(query);
-  });
+  const q = searchInput.value.trim().toLowerCase();
+  const version = ++searchVersion;
+  clearTimeout(searchTimer);
+  searchResults.textContent = "";
+  if (q.length < 2 || !currentUser) return;
+  searchTimer = setTimeout(async () => {
+    const matches = new Map(Object.entries(allUsers).filter(([uid, u]) =>
+      uid !== currentUser.uid && [u.email, u.nick].some(s => s?.toLowerCase().includes(q))));
+    let failed = false;
+    try {
+      const rows = await directory(currentUser, {action:"search", q});
+      for (const row of rows) {
+        if (!validUid(row.uid)) continue;
+        const u = allUsers[row.uid] ||= {nick:row.nick, email:row.email};
+        matches.set(row.uid, u);
+      }
+    } catch { failed = true; }
+    if (version !== searchVersion || !searchInput.value.trim()) return;
+    renderFound([...matches], failed);
+  }, 220);
+});
+
+function renderFound(found, failed) {
+  searchResults.textContent = "";
   if (found.length === 0) {
-    searchResults.innerHTML = `<div class="search-empty">Никого не найдено</div>`;
+    searchResults.innerHTML = failed ? "Поиск временно недоступен" : "Никого не найдено";
     return;
   }
   found.slice(0, 10).forEach(([uid, u]) => {
@@ -765,7 +826,7 @@ searchInput.addEventListener("input", () => {
     const li = document.createElement("li");
     li.className = "chat-item";
     li.innerHTML = `
-      <div class="avatar" style="${avatarStyle}">${avatarText}</div>
+      <div class="avatar" style="${avatarStyle}">${escapeHtml(avatarText)}</div>
       <div class="chat-info">
         <div class="chat-name">${escapeHtml(displayName)}</div>
         <div class="chat-last">${escapeHtml(u.email || "")}</div>
@@ -774,131 +835,35 @@ searchInput.addEventListener("input", () => {
       searchPanel.classList.remove("open");
       searchInput.value = "";
       searchResults.innerHTML = "";
-      const avatarEl = li.querySelector(".avatar");
       const chatId = [currentUser.uid, uid].sort().join("_");
-      openChatById(chatId, true, avatarEl);
+      openChatById(chatId, true);
     });
     searchResults.appendChild(li);
   });
-});
+}
 
-function openChatById(chatId, isPrivate, sourceAvatarEl) {
+function openChatById(chatId, isPrivate) {
   closeChatSearch();
-  let peerUid = null;
-  let displayName = "?";
-
-  if (isPrivate) {
-    peerUid = getPeerUidFromPrivateChatId(chatId);
-    const peer = allUsers[peerUid] || {};
-    displayName = peer.nick || peer.email || "?";
-    currentPeer = { uid: peerUid, name: displayName, chatId: chatId, isPrivate: true };
-  } else {
-    const info = chatInfoCache[chatId] || {};
-    displayName = info.name || "Группа";
-    currentPeer = { uid: null, name: displayName, chatId: chatId, isPrivate: false, info: info };
-  }
-
-  replyTo = null;
-  hideReplyPreview();
-
-  [...chatListEl.querySelectorAll(".chat-item")].forEach(li => {
+  closeConversation();
+  const peerUid = isPrivate ? getPeerUidFromPrivateChatId(chatId) : null;
+  currentPeer = { uid: peerUid, chatId, isPrivate };
+  syncSubscriptions();
+  updateHeader();
+  chatListEl.querySelectorAll(".chat-item").forEach(li => {
     li.classList.toggle("active", li.dataset.chatId === chatId);
   });
-
-  peerNameEl.textContent = displayName;
-
-  // Аватар в шапке
   if (isPrivate) {
-    applyPeerAvatar(peerUid, displayName);
-  } else {
-    const info = chatInfoCache[chatId] || {};
-    const letter = displayName[0].toUpperCase();
-    const hue = [...chatId].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
-
-    peerAvatarEl.style.opacity = "1";
-
-    if (info.avatarBase64) {
-      peerAvatarEl.style.backgroundImage = `url(${info.avatarBase64})`;
-      peerAvatarEl.textContent = "";
-      peerAvatarEl.style.background = `url(${info.avatarBase64}) center/cover`;
-    } else {
-      peerAvatarEl.style.backgroundImage = "";
-      peerAvatarEl.textContent = letter;
-      peerAvatarEl.style.background = `linear-gradient(135deg,hsl(${hue},70%,55%),hsl(${(hue+40)%360},70%,45%))`;
-    }
-  }
-
-    peerAvatarEl.style.opacity = "1";
-
-  // Статус в шапке
-  if (isPrivate) {
-    if (peerStatusRef) peerStatusRef.off();
-    peerStatusRef = db.ref("users/" + peerUid + "/lastSeen");
-    peerStatusRef.on("value", snap => updatePeerStatusFromLastSeen(snap.val()));
-  } else {
-    if (peerStatusRef) { peerStatusRef.off(); peerStatusRef = null; }
-    const info = chatInfoCache[chatId] || {};
-    const membersCount = info.members ? Object.keys(info.members).length : 1;
-    peerStatusEl.textContent = `${info.type === "channel" ? "📢" : "👥"} ${membersCount} участников`;
-    peerStatusEl.style.color = "var(--text-dim)";
-  }
-
-    // Проверка прав для канала: писать могут только админы
-  const info = chatInfoCache[chatId] || {};
-  const isChannel = info.type === "channel";
-  const isAdmin = info.admins && info.admins[currentUser.uid];
-  const canWrite = !isChannel || isAdmin;
-
-  const chatFooter = document.querySelector(".chat-footer");
-  if (chatFooter) {
-    chatFooter.style.display = canWrite ? "flex" : "none";
-  }
-
-  if (peerTypingRef) peerTypingRef.off();
-  peerTypingRef = null;
-
-  if (messagesRef && messagesListener) {
-    messagesRef.off("child_added", messagesListener);
-    messagesRef.off("child_changed", messagesChangedListener);
-  }
-
-  messagesEl.innerHTML = "";
-  messagesRef = db.ref("chats/" + chatId + "/messages");
-
-  messagesListener = messagesRef.on("child_added", snapshot => {
-    const msg = snapshot.val();
-    renderMessage(snapshot.key, msg);
-    if (msg.uid !== currentUser.uid && (!msg.readBy || !msg.readBy[currentUser.uid])) {
-      snapshot.ref.child("readBy/" + currentUser.uid).set(true);
-      db.ref("users/" + currentUser.uid + "/chats/" + chatId + "/unread").set(null);
-    }
-  });
-
-  messagesChangedListener = messagesRef.on("child_changed", snapshot => {
-    updateMessage(snapshot.key, snapshot.val());
-  });
-
-    // Слушаем удаление сообщений
-  messagesRef.on("child_removed", snapshot => {
-    const wrap = document.querySelector(`.message-wrap[data-msg-id="${snapshot.key}"]`);
-    if (wrap) wrap.remove();
-  });
-
-  messagesRef.once("value").then(snap => {
-    const messages = snap.val() || {};
-    const updates = {};
-    Object.keys(messages).forEach(msgId => {
-      const m = messages[msgId];
-      if (m.uid !== currentUser.uid && (!m.readBy || !m.readBy[currentUser.uid])) {
-        updates[msgId + "/readBy/" + currentUser.uid] = true;
-      }
+    peerTypingRef = db.ref("chats/" + chatId + "/typing/" + peerUid);
+    peerTypingRef.on("value", snap => {
+      if (currentPeer?.chatId !== chatId) return;
+      currentPeer.typing = !!snap.val();
+      updateHeader();
     });
-    if (Object.keys(updates).length > 0) messagesRef.update(updates);
-  });
+  }
+  messagesRef = db.ref("chats/" + chatId + "/messages");
+  stopHistory = listenHistory(messagesRef, chatId);
 
-  db.ref("users/" + currentUser.uid + "/chats/" + chatId + "/unread").set(null);
-
-    if (peerInfoBlock) {
+  if (peerInfoBlock) {
     peerInfoBlock.onclick = () => {
       if (isPrivate && peerUid) {
         // Личный чат — открываем профиль собеседника
@@ -913,11 +878,6 @@ function openChatById(chatId, isPrivate, sourceAvatarEl) {
   if (window.innerWidth < 768) showChatScreen();
 }
 
-function updatePeerStatus(peerUid) {
-  const peer = allUsers[peerUid];
-  if (peer) updatePeerStatusFromLastSeen(peer.lastSeen);
-}
-
 function showTypingStatus() {
   peerStatusEl.innerHTML = `печатает<span class="typing-dots"><span></span><span></span><span></span></span>`;
   peerStatusEl.style.color = "#6b8dff";
@@ -929,98 +889,176 @@ function updatePeerStatusFromLastSeen(lastSeen) {
   peerStatusEl.style.color = online ? "#4ade80" : "var(--text-dim)";
 }
 
-function applyPeerAvatar(peerUid, peerDisplayName) {
-  const peer = allUsers[peerUid] || {};
-  const displayName = peer.nick || peerDisplayName || peer.email || "?";
-  const letter = (displayName || "?")[0].toUpperCase();
-  const hue = [...peerUid].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
+// ============ ОТПРАВКА ============
+// Одна живая выборка. Вытеснение из окна не означает удаление из базы.
+const PAGE_SIZE = 40;
+function listenHistory(ref, chatId) {
+  const uid = currentUser.uid;
+  const rows = new Map();
+  const more = document.createElement("button");
+  more.className = "history-more";
+  more.textContent = "Загрузка…";
+  more.disabled = true;
+  messagesEl.append(more);
+  let query, listener, limit = PAGE_SIZE, stopped = false, initial = true;
+  let pendingRead = {};
+  let updating = false;
 
-  peerAvatarEl.style.opacity = "1";
-
-  if (peer.avatarBase64) {
-    peerAvatarEl.style.backgroundImage = `url(${peer.avatarBase64})`;
-    peerAvatarEl.textContent = "";
-    peerAvatarEl.style.background = `url(${peer.avatarBase64}) center/cover`;
-  } else {
-    peerAvatarEl.style.backgroundImage = "";
-    peerAvatarEl.textContent = letter;
-    peerAvatarEl.style.background = `linear-gradient(135deg,hsl(${hue},70%,55%),hsl(${(hue+40)%360},70%,45%))`;
+  function markRead() {
+    if (stopped || document.hidden || updating || !Object.keys(pendingRead).length) return;
+    const updates = pendingRead;
+    pendingRead = {};
+    updating = true;
+    db.ref().update(updates).catch(err => {
+      pendingRead = {};
+      console.warn(err);
+    }).finally(() => {
+      updating = false;
+      markRead();
+    });
   }
+  function onVisibility() {
+    if (!document.hidden) {
+      updateLastSeen();
+      markRead();
+    } else setTyping(false);
+  }
+  document.addEventListener("visibilitychange", onVisibility);
 
-  if (peer.nick) peerNameEl.textContent = peer.nick;
+  function subscribe() {
+    if (query) query.off("value", listener);
+    more.disabled = searchOlder.disabled = true;
+    more.hidden = false;
+    more.textContent = "Загрузка…";
+    query = ref.orderByKey().limitToLast(limit);
+    listener = query.on("value", snapshot => {
+      if (stopped) return;
+      const previousHeight = messagesEl.scrollHeight;
+      const atBottom = previousHeight - messagesEl.clientHeight - messagesEl.scrollTop < 80;
+      const first = messagesEl.querySelector(".message-wrap");
+      const anchor = first?.nextElementSibling || first;
+      const offset = anchor?.getBoundingClientRect().top;
+      const visible = new Set();
+      const fragment = document.createDocumentFragment();
+      let previous = more;
+      let sent = false;
+      pendingRead = {};
+      snapshot.forEach(child => {
+        const id = child.key;
+        const msg = child.val();
+        if (!msg?.uid || msg.deletedFor?.[uid]) return;
+        visible.add(id);
+        if (msg.uid !== uid && !msg.readBy?.[uid]) {
+          pendingRead["chats/" + chatId + "/messages/" + id + "/readBy/" + uid] = true;
+        }
+        let row = rows.get(id);
+        if (!row) {
+          const wrap = renderMessage(id, msg);
+          row = {wrap, msg};
+          rows.set(id, row);
+          if (initial) fragment.append(wrap);
+          else previous.after(wrap);
+          if (msg.uid === uid && id > (first?.dataset.msgId || "")) sent = true;
+        } else {
+          if (row.msg.readBy?.[currentPeer.uid] !== msg.readBy?.[currentPeer.uid] ||
+              JSON.stringify(row.msg.reactions) !== JSON.stringify(msg.reactions)) {
+            updateMessage(id, msg, row.wrap);
+          }
+          row.msg.reactions = msg.reactions;
+          row.msg.readBy = msg.readBy;
+        }
+        previous = row.wrap;
+      });
+      for (const [id, row] of rows) {
+        if (!visible.has(id)) { row.wrap.remove(); rows.delete(id); }
+      }
+      if (initial) messagesEl.append(fragment);
+      more.disabled = false;
+      more.hidden = snapshot.numChildren() < limit;
+      more.textContent = "Загрузить предыдущие сообщения";
+      if (initial || sent || (atBottom && !more.loading)) messagesEl.scrollTop = messagesEl.scrollHeight;
+      else if (anchor?.isConnected) messagesEl.scrollTop += anchor.getBoundingClientRect().top - offset;
+      initial = more.loading = false;
+      if (chatSearchInput.value.trim()) runChatSearch(chatSearchInput.value);
+      searchOlder.hidden = more.hidden;
+      searchOlder.disabled = false;
+      if (Object.keys(pendingRead).length || myChats[chatId]?.unread) {
+        pendingRead["users/" + uid + "/chats/" + chatId + "/unread"] = null;
+        queueMicrotask(markRead);
+      }
+    }, () => {
+      more.disabled = searchOlder.disabled = false;
+      more.textContent = "Повторить загрузку";
+    });
+  }
+  more.onclick = () => {
+    if (!initial) limit += PAGE_SIZE;
+    more.loading = true;
+    subscribe();
+  };
+  subscribe();
+  return () => {
+    stopped = true;
+    query.off("value", listener);
+    document.removeEventListener("visibilitychange", onVisibility);
+    rows.clear();
+  };
 }
 
-// ============ ОТПРАВКА ============
-function sendMessage() {
-  if (!currentPeer || !messagesRef) return;
-  const chat = myChats[currentPeer.chatId] || {};
-  if (chat.blocked) { alert("Чат заблокирован."); return; }
-
-  // Проверка: если канал и я не админ — нельзя писать
-  if (!currentPeer.isPrivate) {
-    const info = chatInfoCache[currentPeer.chatId] || {};
-    if (info.type === "channel" && !(info.admins && info.admins[currentUser.uid])) {
-      alert("В канале могут писать только администраторы.");
-      return;
+async function publish(chatId, data, media) {
+  const uid = currentUser.uid;
+  const chat = myChats[chatId] || {};
+  if (chat.blocked) throw new Error("Чат заблокирован");
+  const direct = isPrivateChatId(chatId);
+  const info = chatInfoCache[chatId];
+  if (!direct && (!info?.members?.[uid] || (info.type === "channel" && !info.admins?.[uid]))) {
+    throw new Error("Нет права на отправку в этот чат");
+  }
+  const id = db.ref("chats/" + chatId + "/messages").push().key;
+  const now = firebase.database.ServerValue.TIMESTAMP;
+  const msg = { ...data, uid, timestamp: now };
+  const updates = {};
+  if (media) {
+    updates["chats/" + chatId + "/media/" + id] = media;
+    msg.hasCircle = true;
+  }
+  updates["chats/" + chatId + "/messages/" + id] = msg;
+  const preview = (data.forwarded ? "➡ " : "") + (media ? "🎥 Кружок" : data.text.slice(0, 100));
+  const recipients = direct ? [uid, getPeerUidFromPrivateChatId(chatId)] : Object.keys(info.members);
+  for (const member of recipients) {
+    const path = "users/" + member + "/chats/" + chatId + "/";
+    updates[path + "lastMessage"] = preview;
+    updates[path + "lastTime"] = now;
+    updates[path + "lastId"] = id;
+    if (member !== uid) updates[path + "unread"] = firebase.database.ServerValue.increment(1);
+    else if (!data.forwarded) updates[path + "unread"] = 0;
+    if (direct && member !== uid) updates[path + "peerName"] = currentUser.email;
+    if (!direct) {
+      updates[path + "chatType"] = info.type;
+      updates[path + "chatName"] = info.name;
     }
   }
+  await db.ref().update(updates);
+}
 
+function sendMessage() {
   const text = inputEl.value.trim();
-  if (!text) return;
-
-  const now = Date.now();
-  const msgData = {
-    uid: currentUser.uid,
-    text: text,
-    timestamp: now,
-    readBy: {}
-  };
-  if (replyTo) msgData.replyTo = { text: replyTo.text, uid: replyTo.uid, name: replyTo.name };
-
-  messagesRef.push(msgData);
-
-  db.ref("users/" + currentUser.uid + "/chats/" + currentPeer.chatId).update({
-    lastMessage: text,
-    lastTime: now,
-    unread: 0
+  if (!text || !currentPeer || !messagesRef) return;
+  const peer = currentPeer;
+  const data = {text};
+  if (replyTo) data.replyTo = {...replyTo};
+  publish(peer.chatId, data).catch(err => {
+    if (currentPeer === peer && !inputEl.value) inputEl.value = text;
+    alert("Не удалось отправить сообщение. " + err.message);
   });
-
-  if (currentPeer.isPrivate && currentPeer.uid) {
-    db.ref("users/" + currentPeer.uid + "/chats/" + currentPeer.chatId).update({
-      lastMessage: text,
-      lastTime: now,
-      peerName: currentUser.email
-    });
-    db.ref("users/" + currentPeer.uid + "/chats/" + currentPeer.chatId + "/unread")
-      .transaction(c => (c || 0) + 1);
-  } else {
-    const info = chatInfoCache[currentPeer.chatId] || {};
-    const members = info.members || {};
-    const updates = {};
-    Object.keys(members).forEach(uid => {
-      if (uid === currentUser.uid) return;
-      updates["users/" + uid + "/chats/" + currentPeer.chatId + "/lastMessage"] = text;
-      updates["users/" + uid + "/chats/" + currentPeer.chatId + "/lastTime"] = now;
-      updates["users/" + uid + "/chats/" + currentPeer.chatId + "/chatType"] = info.type;
-      updates["users/" + uid + "/chats/" + currentPeer.chatId + "/chatName"] = info.name;
-    });
-    if (Object.keys(updates).length > 0) db.ref().update(updates);
-    Object.keys(members).forEach(uid => {
-      if (uid === currentUser.uid) return;
-      db.ref("users/" + uid + "/chats/" + currentPeer.chatId + "/unread")
-        .transaction(c => (c || 0) + 1);
-    });
-  }
-
   setTyping(false);
-  replyTo = null;
   hideReplyPreview();
   inputEl.value = "";
   inputEl.focus();
 }
 
 sendBtn.addEventListener("click", sendMessage);
-inputEl.addEventListener("keydown", e => { if (e.key === "Enter") sendMessage(); });
+inputEl.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) sendMessage(); });
 
 // ============ REPLY ============
 function showReplyPreview(name, text) {
@@ -1059,13 +1097,8 @@ function renderMessage(msgId, msg) {
   // Ссылки в тексте становятся кликабельными
   inner += `<div class="text">${linkify(msg.text || "")}</div>`;
 
-  // Видео-кружок (если есть) — ДОБАВЛЯЕМ ДО innerHTML!
-  if (msg.circle) {
-    inner += `
-      <div class="msg-circle" data-circle="${msgId}">
-        <video src="${msg.circle}" preload="metadata" playsinline></video>
-        <div class="circle-play">▶</div>
-      </div>`;
+  if (msg.circle || msg.hasCircle) {
+    inner += '<div class="msg-circle"><video preload="none" playsinline></video><div class="circle-play">▶</div></div>';
   }
 
   msgEl.innerHTML = inner;
@@ -1110,33 +1143,42 @@ function renderMessage(msgId, msg) {
   }
 
   renderReaction(wrap, msgId, msg);
-  messagesEl.appendChild(wrap);
-  messagesEl.scrollTop = messagesEl.scrollHeight;
-
   // Клик по кружку — воспроизведение / пауза
   const circleEl = msgEl.querySelector(".msg-circle");
   if (circleEl) {
     const vid = circleEl.querySelector("video");
-    circleEl.addEventListener("click", (e) => {
+    const chatId = currentPeer.chatId;
+    circleEl.addEventListener("click", async e => {
       e.stopPropagation();
-      if (vid.paused) {
-        vid.play();
-        circleEl.classList.add("playing");
-      } else {
+      if (circleEl.dataset.busy) return;
+      if (!vid.paused) {
         vid.pause();
         circleEl.classList.remove("playing");
+        return;
       }
+      circleEl.dataset.busy = "1";
+      const icon = circleEl.querySelector(".circle-play");
+      icon.textContent = "…";
+      try {
+        if (!vid.src) {
+          const source = msg.circle || (await db.ref("chats/" + chatId + "/media/" + msgId).once("value")).val();
+          if (!wrap.isConnected) return;
+          if (!/^data:video\/(webm|mp4)[^,]*;base64,/.test(source)) throw new Error();
+          vid.src = source;
+        }
+        await vid.play();
+        circleEl.classList.add("playing");
+      } catch { alert("Не удалось воспроизвести видео"); }
+      finally { delete circleEl.dataset.busy; icon.textContent = "▶"; }
     });
     vid.addEventListener("ended", () => {
       circleEl.classList.remove("playing");
     });
   }
+  return wrap;
 }
 
-function updateMessage(msgId, msg) {
-  const wrap = document.querySelector(`.message-wrap[data-msg-id="${msgId}"]`);
-  if (!wrap) return;
-
+function updateMessage(msgId, msg, wrap) {
   if (msg.uid === currentUser.uid && currentPeer && currentPeer.isPrivate) {
     const ticksEl = wrap.querySelector(".msg-ticks");
     if (ticksEl) {
@@ -1227,7 +1269,7 @@ function openActionsMenu(wrap, msgId, msg, msgEl) {
   forwardBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     menu.remove();
-    openForwardPicker(msg);
+    openForwardPicker(msg, msgId);
   });
 
   // 4. Удалить
@@ -1278,19 +1320,18 @@ function openActionsMenu(wrap, msgId, msg, msgEl) {
   menu.style.top = top + "px";
   menu.style.left = left + "px";
 
-  // Закрытие при клике вне
-  setTimeout(() => {
-    const closeHandler = (ev) => {
-      if (!menu.contains(ev.target)) {
-        menu.remove();
-        document.removeEventListener("click", closeHandler);
-      }
-    };
-    document.addEventListener("click", closeHandler);
-  }, 10);
 }
+document.addEventListener("click", event => {
+  if (!event.target.closest(".msg-actions")) {
+    document.querySelector(".msg-actions")?.remove();
+  }
+});
 
 // ============ ЭКРАНЫ ============
+window.matchMedia("(min-width: 768px)").addEventListener("change", event => {
+  if (event.matches || !currentPeer) showListScreen();
+  else showChatScreen();
+});
 function showChatScreen() {
   screenChatsEl.style.display = "none";
   screenChatEl.style.display = "flex";
@@ -1299,19 +1340,26 @@ function showListScreen() {
   screenChatEl.style.display = "none";
   screenChatsEl.style.display = "flex";
 }
-backBtn.addEventListener("click", () => {
-  if (messagesRef && messagesListener) {
-    messagesRef.off("child_added", messagesListener);
-    messagesRef.off("child_changed", messagesChangedListener);
-    messagesRef = null;
-    messagesListener = null;
-    messagesChangedListener = null;
-  }
-  if (peerStatusRef) { peerStatusRef.off(); peerStatusRef = null; }
-  if (peerTypingRef) { peerTypingRef.off(); peerTypingRef = null; }
+function closeConversation() {
+  clearTimeout(typingTimeout);
   setTyping(false);
+  if (stopHistory) stopHistory();
+  stopHistory = messagesRef = null;
+  if (peerTypingRef) peerTypingRef.off();
+  peerTypingRef = null;
+  if (circleModal.classList.contains("open")) closeCircleModal();
+  messagesEl.replaceChildren();
+  document.querySelectorAll(".msg-actions").forEach(el => el.remove());
+  hideReplyPreview();
+  inputEl.value = "";
   currentPeer = null;
-    // Возвращаем поле ввода (на случай, если было скрыто для канала)
+}
+
+backBtn.addEventListener("click", () => {
+  closeConversation();
+  closeChatSearch();
+  scheduleList();
+  // Возвращаем поле ввода (на случай, если было скрыто для канала)
   const chatFooter = document.querySelector(".chat-footer");
   if (chatFooter) chatFooter.style.display = "flex";
   showListScreen();
@@ -1467,27 +1515,20 @@ function closeCreatePage() {
 }
 createBackBtn.addEventListener("click", closeCreatePage);
 
-// Догружаем info для всех групп/каналов, потом рисуем
 async function renderCreateMembersAsync() {
-  const pending = [];
-  Object.keys(myChats).forEach(chatId => {
-    const chat = myChats[chatId] || {};
-    if (chat.deleted) return;
-    if (!isPrivateChatId(chatId) && !(chatInfoCache[chatId] && chatInfoCache[chatId]._loaded)) {
-      pending.push(
-        db.ref("chats/" + chatId + "/info").once("value").then(snap => {
-          if (snap.exists()) {
-            const info = snap.val();
-            info._loaded = true;
-            chatInfoCache[chatId] = info;
-          }
-        })
-      );
-    }
-  });
-
-  if (pending.length) await Promise.all(pending);
-  renderCreateMembers();
+  const groups = Object.keys(myChats).filter(id => !myChats[id].deleted && !isPrivateChatId(id));
+  try {
+    await Promise.all(groups.map(async id => {
+      if (!chatInfoCache[id]) {
+        const info = (await db.ref("chats/" + id + "/info").once("value")).val();
+        if (info) chatInfoCache[id] = {...info, avatarBase64: safeAvatar(info.avatarBase64)};
+      }
+    }));
+    const ids = new Set(groups.flatMap(id => Object.keys(chatInfoCache[id]?.members || {})));
+    await Promise.all([...ids].filter(uid => uid !== currentUser.uid && !allUsers[uid])
+      .map(async uid => { allUsers[uid] = await readProfile(uid); }));
+    renderCreateMembers();
+  } catch { createMembers.textContent = "Не удалось загрузить участников"; }
 }
 
 function renderCreateMembers() {
@@ -1543,7 +1584,7 @@ function renderCreateMembers() {
 
     div.innerHTML = `
       <div class="create-member-check"></div>
-      <div class="create-member-avatar" style="${avatarStyle}">${avatarText}</div>
+      <div class="create-member-avatar" style="${avatarStyle}">${escapeHtml(avatarText)}</div>
       <div class="create-member-name">${escapeHtml(displayName)}</div>
     `;
 
@@ -1625,9 +1666,7 @@ createSubmitBtn.addEventListener("click", async () => {
       createdAt: Date.now()
     };
 
-    await db.ref("chats/" + chatId + "/info").set(chatInfo);
-
-    const updates = {};
+    const updates = {["chats/" + chatId + "/info"]: chatInfo};
     Object.keys(membersMap).forEach(uid => {
       updates["users/" + uid + "/chats/" + chatId] = {
         lastMessage: "",
@@ -1683,11 +1722,15 @@ async function joinChatById(chatId) {
     }
 
     const info = infoSnap.val();
+    info.avatarBase64 = safeAvatar(info.avatarBase64);
+    chatInfoCache[chatId] = info;
     const members = info.members || {};
 
     // Уже участник?
     if (members[currentUser.uid]) {
-      // Просто открываем
+      if (myChats[chatId]?.deleted) {
+        await db.ref("users/" + currentUser.uid + "/chats/" + chatId + "/deleted").remove();
+      }
       openChatById(chatId, false);
       cleanJoinParam();
       return;
@@ -1701,23 +1744,20 @@ async function joinChatById(chatId) {
       return;
     }
 
-    // Добавляем себя в участники
-    await db.ref("chats/" + chatId + "/info/members/" + currentUser.uid).set(true);
-
-    // Пишем себе в список чатов
-    await db.ref("users/" + currentUser.uid + "/chats/" + chatId).set({
-      lastMessage: "Вы вступили в чат",
-      lastTime: Date.now(),
-      unread: 0,
-      chatType: info.type,
-      chatName: info.name
+    await db.ref().update({
+      ["chats/" + chatId + "/info/members/" + currentUser.uid]: true,
+      ["users/" + currentUser.uid + "/chats/" + chatId]: {
+        lastMessage: "Вы вступили в чат", lastTime: Date.now(), unread: 0,
+        chatType: info.type, chatName: info.name
+      }
     });
+    info.members = {...members, [currentUser.uid]: true};
 
     alert(`✅ Вы вступили в ${typeName} «${info.name}»`);
     cleanJoinParam();
 
     // Открываем чат
-    setTimeout(() => openChatById(chatId, false), 300);
+    openChatById(chatId, false);
 
   } catch (err) {
     console.error("Ошибка присоединения:", err);
@@ -1765,14 +1805,11 @@ async function deleteMessage(msgId, msg) {
 
   try {
     if (choice === "all") {
-      await messagesRef.child(msgId).remove();
-      // Строка сама исчезнет через child_removed (нужно добавить слушатель)
+      const changes = {["messages/" + msgId]: null};
+      if (msg.hasCircle) changes["media/" + msgId] = null;
+      await messagesRef.parent.update(changes);
     } else {
-      // Помечаем «удалено у меня»
       await messagesRef.child(msgId + "/deletedFor/" + currentUser.uid).set(true);
-      // Скрываем у себя в DOM
-      const wrap = document.querySelector(`.message-wrap[data-msg-id="${msgId}"]`);
-      if (wrap) wrap.remove();
     }
   } catch (err) {
     console.error(err);
@@ -1781,7 +1818,8 @@ async function deleteMessage(msgId, msg) {
 }
 
 // ============ ВЫБОР ЧАТА ДЛЯ ПЕРЕСЫЛКИ ============
-function openForwardPicker(msg) {
+function openForwardPicker(msg, msgId) {
+  const sourceId = currentPeer.chatId;
   // Удаляем старое окно, если есть
   document.querySelectorAll(".forward-modal").forEach(el => el.remove());
 
@@ -1842,16 +1880,21 @@ function openForwardPicker(msg) {
     const item = document.createElement("div");
     item.className = "forward-modal-item";
     item.innerHTML = `
-      <div class="avatar small" style="${avatarStyle}">${avatarText}</div>
+      <div class="avatar small" style="${avatarStyle}">${escapeHtml(avatarText)}</div>
       <div class="forward-modal-name">${escapeHtml(displayName)}</div>
     `;
 
     item.addEventListener("click", async () => {
       try {
-        await forwardMessage(msg, cid);
+        if (modal.dataset.busy) return;
+        modal.dataset.busy = "1";
+        const media = msg.circle || (msg.hasCircle && (await db.ref("chats/" + sourceId + "/media/" + msgId).once("value")).val());
+        if (msg.hasCircle && !media) throw new Error("Видео не найдено");
+        await publish(cid, {text: msg.text || "", forwarded: true}, media);
         modal.remove();
       } catch (err) {
         console.error(err);
+        delete modal.dataset.busy;
         alert("Ошибка пересылки: " + err.message);
       }
     });
@@ -1875,61 +1918,8 @@ function openForwardPicker(msg) {
   overlay.addEventListener("click", () => modal.remove());
 }
 
-// ============ САМА ПЕРЕСЫЛКА ============
-async function forwardMessage(msg, targetChatId) {
-  const now = Date.now();
-  const text = msg.text || "";
-
-  // 1. Отправляем сообщение в целевой чат
-  await db.ref("chats/" + targetChatId + "/messages").push({
-    uid: currentUser.uid,
-    text: text,
-    timestamp: now,
-    readBy: {},
-    forwarded: true
-  });
-
-  // 2. Обновляем «последнее сообщение» у себя
-  const targetChat = myChats[targetChatId] || {};
-  await db.ref("users/" + currentUser.uid + "/chats/" + targetChatId).update({
-    lastMessage: "➡ " + text.slice(0, 30),
-    lastTime: now,
-    unread: 0
-  });
-
-  // 3. Обновляем у собеседника/участников
-  const targetInfo = chatInfoCache[targetChatId] || {};
-  const isPrivate = isPrivateChatId(targetChatId);
-
-  if (isPrivate) {
-    const peerUid = getPeerUidFromPrivateChatId(targetChatId);
-    await db.ref("users/" + peerUid + "/chats/" + currentUser.uid).update({
-      lastMessage: "➡ " + text.slice(0, 30),
-      lastTime: now,
-      peerName: currentUser.email
-    });
-    await db.ref("users/" + peerUid + "/chats/" + currentUser.uid + "/unread").transaction(c => (c || 0) + 1);
-  } else {
-    const members = targetInfo.members || {};
-    const updates = {};
-    Object.keys(members).forEach(uid => {
-      if (uid === currentUser.uid) return;
-      updates["users/" + uid + "/chats/" + targetChatId + "/lastMessage"] = "➡ " + text.slice(0, 30);
-      updates["users/" + uid + "/chats/" + targetChatId + "/lastTime"] = now;
-    });
-    if (Object.keys(updates).length > 0) await db.ref().update(updates);
-    Object.keys(members).forEach(uid => {
-      if (uid === currentUser.uid) return;
-      db.ref("users/" + uid + "/chats/" + targetChatId + "/unread").transaction(c => (c || 0) + 1);
-    });
-  }
-
-  alert("✅ Переслано");
-}
-// ============================================================
-//   ВИДЕО-КРУЖКИ
-// ============================================================
-
+// Видео-кружки загружаются только по нажатию.
+let previewUrl;
 circleBtn.addEventListener("click", openCircleModal);
 circleOverlay.addEventListener("click", closeCircleModal);
 circleCancel.addEventListener("click", closeCircleModal);
@@ -1944,11 +1934,17 @@ async function openCircleModal() {
 
   try {
     // Запрашиваем камеру и микрофон (фронтальная)
-    mediaStream = await navigator.mediaDevices.getUserMedia({
+    const peer = currentPeer;
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: "user", width: 480, height: 480 },
       audio: true
     });
 
+    if (peer !== currentPeer || mediaStream) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+    mediaStream = stream;
     circleVideo.srcObject = mediaStream;
     circleVideo.muted = true;
 
@@ -1961,6 +1957,11 @@ async function openCircleModal() {
 }
 
 function closeCircleModal() {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+  circleVideo.removeAttribute("src");
+  circleVideo.loop = false;
+  if (mediaRecorder) mediaRecorder.onstop = mediaRecorder.ondataavailable = null;
   // Останавливаем запись
   if (mediaRecorder && mediaRecorder.state !== "inactive") {
     mediaRecorder.stop();
@@ -1987,6 +1988,7 @@ function resetCircleUI() {
   circleRecord.classList.remove("recording");
   circleRecord.style.display = "grid";
   circleHint.style.display = "block";
+  circleHint.textContent = "Нажми, чтобы записать";
   circlePreviewControls.style.display = "none";
   circleTimer.textContent = "0:00 / 0:15";
   recordedChunks = [];
@@ -2009,16 +2011,10 @@ function startRecording() {
 
   recordedChunks = [];
 
-  // Выбираем поддерживаемый MIME-тип
-  const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9,opus")
-    ? "video/webm;codecs=vp9,opus"
-    : MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
-    ? "video/webm;codecs=vp8,opus"
-    : "video/webm";
-
   try {
+    const mimeType = ["video/mp4", "video/webm;codecs=vp8,opus", "video/webm"].find(t => MediaRecorder.isTypeSupported(t));
     mediaRecorder = new MediaRecorder(mediaStream, {
-      mimeType: mimeType,
+      ...(mimeType && {mimeType}),
       videoBitsPerSecond: 300000,  // 300 Кбит/с — маленький размер
       audioBitsPerSecond: 32000
     });
@@ -2033,11 +2029,12 @@ function startRecording() {
   };
 
   mediaRecorder.onstop = () => {
-    recordedBlob = new Blob(recordedChunks, { type: "video/webm" });
+    recordedBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType.split(";")[0] || "video/webm" });
     showPreview();
   };
 
-  mediaRecorder.start();
+  try { mediaRecorder.start(); }
+  catch { closeCircleModal(); alert("Не удалось начать запись"); return; }
   recordStartTime = Date.now();
 
   circleRecord.classList.add("recording");
@@ -2076,7 +2073,7 @@ function showPreview() {
   if (!recordedBlob) return;
 
   // Показываем превью кружка
-  const previewUrl = URL.createObjectURL(recordedBlob);
+  previewUrl = URL.createObjectURL(recordedBlob);
   circleVideo.srcObject = null;
   circleVideo.src = previewUrl;
   circleVideo.muted = true;
@@ -2099,7 +2096,7 @@ async function sendCircle() {
     return;
   }
 
-  if (recordedBlob.size > 900000) {  // ~900 КБ максимум
+  if (recordedBlob.size > 770000) {
     alert("Кружок слишком большой. Попробуй короче.");
     return;
   }
@@ -2108,60 +2105,17 @@ async function sendCircle() {
   circleSend.textContent = "Отправка...";
 
   try {
-    // Конвертируем blob → base64
-    const base64 = await blobToBase64(recordedBlob);
-
-    const now = Date.now();
-    const msgData = {
-      uid: currentUser.uid,
-      text: "",
-      circle: base64,           // видео-кружок в base64
-      mimeType: recordedBlob.type,
-      timestamp: now,
-      readBy: {}
-    };
-
-    if (replyTo) {
-      msgData.replyTo = { text: replyTo.text, uid: replyTo.uid, name: replyTo.name };
-      replyTo = null;
+    const peer = currentPeer;
+    const blob = recordedBlob;
+    const base64 = await blobToBase64(blob);
+    if (peer !== currentPeer || blob !== recordedBlob) return;
+    const data = {text: "", mimeType: blob.type};
+    if (replyTo) data.replyTo = {...replyTo};
+    await publish(peer.chatId, data, base64);
+    if (peer === currentPeer && blob === recordedBlob) {
       hideReplyPreview();
+      closeCircleModal();
     }
-
-    await messagesRef.push(msgData);
-
-    // Обновляем последнее сообщение
-    await db.ref("users/" + currentUser.uid + "/chats/" + currentPeer.chatId).update({
-      lastMessage: "🎥 Кружок",
-      lastTime: now,
-      unread: 0
-    });
-
-    if (currentPeer.isPrivate && currentPeer.uid) {
-      await db.ref("users/" + currentPeer.uid + "/chats/" + currentPeer.chatId).update({
-        lastMessage: "🎥 Кружок",
-        lastTime: now,
-        peerName: currentUser.email
-      });
-      db.ref("users/" + currentPeer.uid + "/chats/" + currentPeer.chatId + "/unread")
-        .transaction(c => (c || 0) + 1);
-    } else {
-      const info = chatInfoCache[currentPeer.chatId] || {};
-      const members = info.members || {};
-      const updates = {};
-      Object.keys(members).forEach(uid => {
-        if (uid === currentUser.uid) return;
-        updates["users/" + uid + "/chats/" + currentPeer.chatId + "/lastMessage"] = "🎥 Кружок";
-        updates["users/" + uid + "/chats/" + currentPeer.chatId + "/lastTime"] = now;
-      });
-      if (Object.keys(updates).length > 0) await db.ref().update(updates);
-      Object.keys(members).forEach(uid => {
-        if (uid === currentUser.uid) return;
-        db.ref("users/" + uid + "/chats/" + currentPeer.chatId + "/unread")
-          .transaction(c => (c || 0) + 1);
-      });
-    }
-
-    closeCircleModal();
   } catch (err) {
     console.error(err);
     alert("Ошибка отправки: " + err.message);

@@ -8,8 +8,7 @@ auth.onAuthStateChanged(user => {
 function initProfile(user) {
   document.getElementById("emailDisplay").value = user.email;
 
-  db.ref("users/" + user.uid).once("value").then(snap => {
-    const data = snap.val() || {};
+  window.myProfile.then(data => {
 
     document.getElementById("nickInput").value = data.nick || "";
 
@@ -42,6 +41,7 @@ document.getElementById("saveNickBtn").addEventListener("click", () => {
 
   db.ref("users/" + user.uid + "/nick").set(nick)
     .then(() => {
+      syncDirectory(user, nick);
       status.style.color = "#4ade80";
       status.textContent = "✅ Сохранено";
       setTimeout(() => (status.textContent = ""), 1500);

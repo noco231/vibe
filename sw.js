@@ -1,7 +1,5 @@
-// sw.js — service worker My Messenger + OneSignal
-importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
-
-const CACHE_NAME = "messenger-v1";
+// Only cache the Vibe app shell. Keep profile data, tokens and API traffic out of Cache Storage.
+const CACHE_NAME = "vibe-shell-v2";
 const URLS_TO_CACHE = [
   "./",
   "./index.html",
@@ -25,48 +23,41 @@ const URLS_TO_CACHE = [
   "./scripts/user.js",
   "./scripts/theme.js"
 ];
+const assets = new Set(URLS_TO_CACHE.map(path => new URL(path, self.registration.scope).href));
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      console.log("📦 Кэшируем файлы");
-      return cache.addAll(URLS_TO_CACHE).catch((err) => {
-        console.warn("Часть файлов не закэшировалась:", err);
-      });
-    })
-  );
-  self.skipWaiting();
+self.addEventListener("install", event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll([...assets].map(url => new Request(url, {cache: "reload"})));
+    await self.skipWaiting();
+  })());
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys().then((names) => {
-      return Promise.all(
-        names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))
-      );
-    })
-  );
-  self.clients.claim();
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key === "messenger-v1" || (key.startsWith("vibe-shell-") && key !== CACHE_NAME)) {
+        await caches.delete(key);
+      }
+    }
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener("fetch", (event) => {
-  const url = event.request.url;
-
-  if (url.includes("firebase") ||
-      url.includes("googleapis") ||
-      url.includes("onesignal.com")) {
-    return;
-  }
-
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, clone).catch(() => {});
-        });
-        return response;
-      })
-      .catch(() => caches.match(event.request))
-  );
+self.addEventListener("fetch", event => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  url.search = "";
+  if (!assets.has(url.href)) return;
+  const cached = caches.open(CACHE_NAME).then(cache => cache.match(url.href));
+  const refresh = fetch(url.href, {cache: "no-cache"}).then(async response => {
+    if (response.ok) {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(url.href, response.clone());
+    }
+    return response;
+  });
+  event.waitUntil(refresh.catch(() => {}));
+  event.respondWith(cached.then(response => response || refresh));
 });

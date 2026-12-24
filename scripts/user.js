@@ -15,7 +15,7 @@ targetUid = params.get("uid");
 auth.onAuthStateChanged(user => {
   if (!user) return;
 
-  if (!targetUid) {
+  if (!validUid(targetUid)) {
     alert("Пользователь не указан");
     window.location.href = "chat.html";
     return;
@@ -31,9 +31,8 @@ auth.onAuthStateChanged(user => {
 });
 
 function loadUser() {
-  db.ref("users/" + targetUid).on("value", snap => {
-    const u = snap.val();
-    if (!u) {
+  readProfile(targetUid).then(u => {
+    if (!u.email && !u.nick) {
       userNickEl.textContent = "Пользователь не найден";
       return;
     }
@@ -55,7 +54,10 @@ function loadUser() {
     }
 
     // Статус онлайн
-    updateStatus(u.lastSeen);
+    db.ref("users/" + targetUid + "/lastSeen").on("value", snap => {
+      u.lastSeen = snap.val();
+      updateStatus(u.lastSeen);
+    });
   });
 }
 
