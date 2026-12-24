@@ -111,17 +111,6 @@ const chatInfoCache = {};
 auth.onAuthStateChanged(user => {
   if (!user) return;
   currentUser = user;
-    // OneSignal: привязываем Firebase UID как External ID
-  if (window.OneSignalDeferred) {
-    window.OneSignalDeferred.push(async function(OneSignal) {
-      try {
-        await OneSignal.login(currentUser.uid);
-        console.log("✅ OneSignal: залогинен как", currentUser.uid);
-      } catch (e) {
-        console.warn("⚠️ OneSignal login error:", e);
-      }
-    });
-  }
   if (heartbeatTimer) clearInterval(heartbeatTimer);
   heartbeatTimer = setInterval(updateLastSeen, 30000);
 

@@ -15,19 +15,7 @@
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
 
-  <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" async></script>
-  <script>
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-    OneSignalDeferred.push(async function(OneSignal) {
-      await OneSignal.init({
-        appId: "2d956226-2dc7-44d7-bcaa-55bb7ec14fb9",
-        allowLocalhostAsSecureOrigin: true,
-        serviceWorkerPath: new URL("push/OneSignalSDKWorker.js", location.href).pathname.slice(1),
-        serviceWorkerParam: { scope: new URL("push/", location.href).pathname },
-        notifyButton: { enable: false }
-      });
-    });
-  </script>
+  <script src="scripts/push.js" defer></script>
 
   <script>
     if ("serviceWorker" in navigator) {
