@@ -961,7 +961,7 @@ html, body {
 }
 
 /* ==== АДАПТАЦИЯ ПОД БОЛЬШИЕ ЭКРАНЫ ==== */
-@media (min-width: 768px) {
+@media (min-width: 768px) and (min-height: 511px), (min-width: 768px) and (pointer: fine) {
   .app { display: flex; gap: 18px; padding: 18px; }
 
   .screen {

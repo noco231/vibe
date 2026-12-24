@@ -1,7 +1,7 @@
 // UI test with synthetic messages. Requires Chrome, playwright-core, firebase@10.12.0
 // and a local Realtime Database emulator on 127.0.0.1:9195.
 // Run from repository root with node tests/chat.cjs.
-const { chromium } = require("playwright-core"),
+const { chromium, webkit } = require("playwright-core"),
   fs = require("fs"),
   path = require("path"),
   assert = require("node:assert/strict");
@@ -50,11 +50,12 @@ async function run(browser) {
   });
   const page = await browser.newPage({
     viewport: { width: 393, height: 852 },
+    hasTouch: true,
+    isMobile: true,
     serviceWorkers: "block",
   });
-  await page
-    .context()
-    .grantPermissions(["local-network-access"], {
+  if (browser.browserType() === chromium)
+    await page.context().grantPermissions(["local-network-access"], {
       origin: "http://localhost:5555",
     });
   const errors = [];
@@ -88,10 +89,10 @@ async function run(browser) {
         contentType: "text/javascript",
         body: `
      firebase.initializeApp({projectId:'demo-vibe-ui',databaseURL:'https://demo-vibe-ui.firebaseio.com'});
-     const testUser={uid:'${me}',email:'${me}@test.example',getIdToken:async()=>'dummy'};
-     window.auth={onAuthStateChanged:f=>setTimeout(()=>f(testUser),0),currentUser:testUser};
-     window.db=firebase.database();
-     db.useEmulator('127.0.0.1',9195,{mockUserToken:{sub:testUser.uid,email:testUser.email}});
+     const testUser={uid:'${me}',email:'${me}@test.example',providerData:[], getIdToken:async()=>'dummy'};
+     window.auth={isSignInWithEmailLink:()=>false,onAuthStateChanged:f=>setTimeout(()=>f(location.pathname==="/index.html"?null:testUser),0),currentUser:testUser};
+     if (firebase.database) window.db=firebase.database();
+     if (firebase.database) db.useEmulator('127.0.0.1',9195,{mockUserToken:{sub:testUser.uid,email:testUser.email}});
    `,
       });
     return route.fulfill({ path: path.join(root, file) });
@@ -131,7 +132,10 @@ async function run(browser) {
     await page.locator(".message-wrap .text").first().textContent(),
     "test 960 https://example.com",
   );
-  await page.locator("#messages .history-more").click();
+  await page.evaluate(() => {
+    messagesEl.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+    messagesEl.scrollTop = 1;
+  });
   await page.waitForFunction(
     () => document.querySelectorAll(".message-wrap").length === 80,
   );
@@ -205,12 +209,138 @@ async function run(browser) {
   await page.getByText("Ранее", { exact: true }).click();
   await page.waitForTimeout(500);
   assert.equal(await page.locator("#messages .msg-highlight").count(), 1);
+  await page.evaluate(() => closeChatSearch());
+  for (const [width, height] of [
+    [320, 568],
+    [375, 667],
+    [430, 932],
+    [844, 390],
+    [393, 852],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(100);
+    const layout = await page.evaluate(() => {
+      const area = (el) => el.getBoundingClientRect();
+      return {
+        back: area(backBtn).width,
+        right: area(sendBtn).right,
+        bottom: area(sendBtn).bottom,
+        field: area(inputEl).width,
+        overflow: messagesEl.scrollWidth - messagesEl.clientWidth,
+        size: getComputedStyle(inputEl).fontSize,
+      };
+    });
+
+    assert.ok(
+      layout.back >= 40 && layout.right <= width && layout.bottom <= height,
+    );
+    assert.ok(
+      layout.field > 120 && layout.overflow === 0 && layout.size === "16px",
+    );
+  }
+  await page.evaluate(() => {
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    inputEl.focus();
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, "height", {
+      value: 470,
+      configurable: true,
+    });
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForTimeout(150);
+  assert.ok(
+    await page.evaluate(
+      () =>
+        sendBtn.getBoundingClientRect().bottom <= 470 &&
+        messagesEl.scrollHeight -
+          messagesEl.clientHeight -
+          messagesEl.scrollTop <
+          3,
+    ),
+  );
+  await page.evaluate(() => {
+    delete visualViewport.height;
+    visualViewport.dispatchEvent(new Event("resize"));
+    inputEl.blur();
+  });
+  await page.waitForTimeout(150);
+  await page.locator("#chatMenuBtn").tap();
+  await page.waitForTimeout(300);
+  assert.ok(
+    await page.evaluate(
+      () => menuCancel.getBoundingClientRect().bottom < innerHeight,
+    ),
+  );
+  await page.locator("#menuCancel").tap();
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const row = messagesEl.querySelector(".message-wrap:last-child .message");
+    function swipe(x, y, endX, endY, finish = "touchend") {
+      for (const [type, clientX, clientY] of [
+        ["touchstart", x, y],
+        ["touchmove", endX, endY],
+        [finish, endX, endY],
+      ]) {
+        const event = new Event(type, { bubbles: true });
+        Object.defineProperty(event, "touches", {
+          value: [{ clientX, clientY }],
+        });
+        row.dispatchEvent(event);
+      }
+    }
+    swipe(220, 300, 150, 302, "touchcancel");
+    swipe(220, 300, 150, 100);
+    if (replyTo) throw Error("Cancelled/vertical swipe");
+    swipe(220, 300, 140, 302);
+    if (!replyTo) throw Error("Missing reply");
+    inputEl.value = "draft";
+    swipe(50, 300, 180, 302);
+    if (currentPeer) throw Error("Back failed");
+  });
+  await page.locator('#chatList [data-chat-id="' + chat + '"]').tap();
+  assert.equal(await page.inputValue("#messageInput"), "draft");
+  console.log("PASS phone layouts, keyboard resize, menu, swipe and draft");
+  await page.setViewportSize({ width: 320, height: 568 });
+  for (const file of [
+    "index.html",
+    "profile.html",
+    "settings.html",
+    "about.html",
+    "user.html?uid=" + other,
+    "group.html?id=" + group,
+  ]) {
+    await page.goto("http://localhost:5555/" + file);
+    if (file === "index.html")
+      await page.locator('[data-tab="password"].auth-tab').tap();
+    await page.waitForTimeout(200);
+    const overflow = await page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          "input:not([type=hidden]),button,.form-block,.auth-box,.page-header",
+        ),
+      ]
+        .filter(
+          (el) =>
+            el.offsetWidth &&
+            (el.getBoundingClientRect().right > innerWidth + 1 ||
+              getComputedStyle(el).opacity === "0"),
+        )
+        .map((el) => el.id || el.className),
+    );
+
+    assert.deepEqual(overflow, []);
+  }
   assert.deepEqual(errors, []);
   console.log("PASS page, history, send, group, receipts, link search");
   await page.close();
 }
 (async () => {
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const browser = process.argv.includes("--webkit")
+    ? await webkit.launch()
+    : await chromium.launch({ channel: "chrome" });
   try {
     await run(browser);
   } finally {

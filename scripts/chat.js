@@ -1,6 +1,8 @@
 // scripts/chat.js — Личные чаты + группы + онлайн + ответы + реакции + меню + галочки + morph
 
 // Экраны
+const wideLayout = window.matchMedia("(min-width: 768px) and (min-height: 511px), (min-width: 768px) and (pointer: fine)");
+const drafts = new Map();
 const screenChatsEl = document.getElementById("screenChats");
 const screenChatEl  = document.getElementById("screenChat");
 const backBtn       = document.getElementById("backBtn");
@@ -524,7 +526,7 @@ function openChatSearch() {
   chatSearchInput.value = "";
   clearSearchHighlights();
   chatSearchCount.textContent = "";
-  setTimeout(() => chatSearchInput.focus(), 50);
+  chatSearchInput.focus({ preventScroll: true });
 }
 
 function closeChatSearch() {
@@ -847,6 +849,8 @@ function openChatById(chatId, isPrivate) {
   closeConversation();
   const peerUid = isPrivate ? getPeerUidFromPrivateChatId(chatId) : null;
   currentPeer = { uid: peerUid, chatId, isPrivate };
+  inputEl.value = drafts.get(chatId) || "";
+  drafts.delete(chatId);
   syncSubscriptions();
   updateHeader();
   chatListEl.querySelectorAll(".chat-item").forEach(li => {
@@ -875,7 +879,7 @@ function openChatById(chatId, isPrivate) {
     };
   }
 
-  if (window.innerWidth < 768) showChatScreen();
+  if (!wideLayout.matches) showChatScreen();
 }
 
 function showTypingStatus() {
@@ -927,6 +931,7 @@ function listenHistory(ref, chatId) {
 
   function subscribe() {
     if (query) query.off("value", listener);
+    delete more.dataset.failed;
     more.disabled = searchOlder.disabled = true;
     more.hidden = false;
     more.textContent = "Загрузка…";
@@ -942,6 +947,7 @@ function listenHistory(ref, chatId) {
       const fragment = document.createDocumentFragment();
       let previous = more;
       let sent = false;
+      let contentChanged = false;
       pendingRead = {};
       snapshot.forEach(child => {
         const id = child.key;
@@ -953,6 +959,7 @@ function listenHistory(ref, chatId) {
         }
         let row = rows.get(id);
         if (!row) {
+          contentChanged = true;
           const wrap = renderMessage(id, msg);
           row = {wrap, msg};
           rows.set(id, row);
@@ -970,7 +977,7 @@ function listenHistory(ref, chatId) {
         previous = row.wrap;
       });
       for (const [id, row] of rows) {
-        if (!visible.has(id)) { row.wrap.remove(); rows.delete(id); }
+        if (!visible.has(id)) { contentChanged = true; row.wrap.remove(); rows.delete(id); }
       }
       if (initial) messagesEl.append(fragment);
       more.disabled = false;
@@ -979,7 +986,7 @@ function listenHistory(ref, chatId) {
       if (initial || sent || (atBottom && !more.loading)) messagesEl.scrollTop = messagesEl.scrollHeight;
       else if (anchor?.isConnected) messagesEl.scrollTop += anchor.getBoundingClientRect().top - offset;
       initial = more.loading = false;
-      if (chatSearchInput.value.trim()) runChatSearch(chatSearchInput.value);
+      if (contentChanged && chatSearchInput.value.trim()) runChatSearch(chatSearchInput.value);
       searchOlder.hidden = more.hidden;
       searchOlder.disabled = false;
       if (Object.keys(pendingRead).length || myChats[chatId]?.unread) {
@@ -988,11 +995,12 @@ function listenHistory(ref, chatId) {
       }
     }, () => {
       more.disabled = searchOlder.disabled = false;
+      more.dataset.failed = "true";
       more.textContent = "Повторить загрузку";
     });
   }
   more.onclick = () => {
-    if (!initial) limit += PAGE_SIZE;
+    if (!initial && !more.dataset.failed) limit += PAGE_SIZE;
     more.loading = true;
     subscribe();
   };
@@ -1054,11 +1062,11 @@ function sendMessage() {
   setTyping(false);
   hideReplyPreview();
   inputEl.value = "";
-  inputEl.focus();
+  inputEl.focus({ preventScroll: true });
 }
 
 sendBtn.addEventListener("click", sendMessage);
-inputEl.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) sendMessage(); });
+inputEl.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendMessage(); } });
 
 // ============ REPLY ============
 function showReplyPreview(name, text) {
@@ -1117,7 +1125,7 @@ function renderMessage(msgId, msg) {
   });
 
   wrap.appendChild(msgEl);
-  attachSwipeToReply(wrap, msg);
+  wrap.messageData = msg;
 
   if (msg.timestamp) {
     const metaEl = document.createElement("div");
@@ -1242,7 +1250,7 @@ function openActionsMenu(wrap, msgId, msg, msgEl) {
       : (currentPeer && currentPeer.name) || "Собеседник";
     replyTo = { text: (msg.text || "").slice(0, 80), uid: msg.uid, name: authorName };
     showReplyPreview(authorName, msg.text);
-    inputEl.focus();
+    inputEl.focus({ preventScroll: true });
     menu.remove();
   });
 
@@ -1316,6 +1324,11 @@ function openActionsMenu(wrap, msgId, msg, msgEl) {
     left = window.innerWidth - menuRect.width - 10;
   }
   if (left < 10) left = 10;
+  const bounds = screenChatEl.getBoundingClientRect();
+  const inset = getComputedStyle(screenChatEl);
+  const minTop = bounds.top + parseFloat(inset.paddingTop);
+  top = Math.max(minTop, Math.min(top, bounds.bottom - parseFloat(inset.paddingBottom) - menuRect.height));
+  left = Math.max(bounds.left + parseFloat(inset.paddingLeft), Math.min(left, bounds.right - parseFloat(inset.paddingRight) - menuRect.width));
 
   menu.style.top = top + "px";
   menu.style.left = left + "px";
@@ -1328,7 +1341,7 @@ document.addEventListener("click", event => {
 });
 
 // ============ ЭКРАНЫ ============
-window.matchMedia("(min-width: 768px)").addEventListener("change", event => {
+wideLayout.addEventListener("change", event => {
   if (event.matches || !currentPeer) showListScreen();
   else showChatScreen();
 });
@@ -1341,6 +1354,8 @@ function showListScreen() {
   screenChatsEl.style.display = "flex";
 }
 function closeConversation() {
+  if (currentPeer && inputEl.value) drafts.set(currentPeer.chatId, inputEl.value);
+  inputEl.blur();
   clearTimeout(typingTimeout);
   setTyping(false);
   if (stopHistory) stopHistory();
@@ -1373,71 +1388,6 @@ function escapeHtml(str) {
 }
 
 // ============ СВАЙП ВЛЕВО ДЛЯ ОТВЕТА ============
-function attachSwipeToReply(wrap, msg) {
-  let startX = 0, startY = 0, currentX = 0;
-  let isSwiping = false, isHorizontal = false;
-  const THRESHOLD = 60;
-
-  const onStart = (x, y) => {
-    startX = x; startY = y; currentX = 0;
-    isSwiping = true; isHorizontal = false;
-    wrap.classList.add("swiping");
-  };
-
-  const onMove = (x, y) => {
-    if (!isSwiping) return;
-    const dx = x - startX, dy = y - startY;
-
-    if (!isHorizontal) {
-      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
-        isSwiping = false;
-        wrap.classList.remove("swiping");
-        return;
-      }
-      if (Math.abs(dx) > 8) isHorizontal = true;
-    }
-
-    if (dx < 0 && Math.abs(dx) < 100) {
-      currentX = dx;
-      wrap.style.transform = `translateX(${dx}px)`;
-      wrap.classList.toggle("swipe-ready", Math.abs(dx) > THRESHOLD);
-    }
-  };
-
-  const onEnd = () => {
-    if (!isSwiping) {
-      wrap.style.transform = "";
-      wrap.classList.remove("swiping", "swipe-ready");
-      return;
-    }
-    if (Math.abs(currentX) > THRESHOLD) {
-      wrap.dataset.swiped = "true";
-      try { if (navigator.vibrate) navigator.vibrate(15); } catch (e) {}
-      const authorName = msg.uid === currentUser.uid ? "Вы"
-        : (currentPeer && currentPeer.name) || "Собеседник";
-      replyTo = { text: (msg.text || "").slice(0, 80), uid: msg.uid, name: authorName };
-      showReplyPreview(authorName, msg.text);
-      inputEl.focus();
-    }
-    wrap.style.transform = "";
-    setTimeout(() => wrap.classList.remove("swiping", "swipe-ready"), 50);
-    isSwiping = false; isHorizontal = false; currentX = 0;
-  };
-
-  wrap.addEventListener("touchstart", (e) => {
-    if (e.touches.length !== 1) return;
-    onStart(e.touches[0].clientX, e.touches[0].clientY);
-  }, { passive: true });
-
-  wrap.addEventListener("touchmove", (e) => {
-    if (e.touches.length !== 1) return;
-    onMove(e.touches[0].clientX, e.touches[0].clientY);
-  }, { passive: true });
-
-  wrap.addEventListener("touchend", onEnd);
-  wrap.addEventListener("touchcancel", onEnd);
-}
-
 // ============ УТИЛИТА: сжатие изображения ============
 function resizeImageToBase64(file, maxSize, quality) {
   return new Promise((resolve, reject) => {
@@ -1927,6 +1877,7 @@ circleRecord.addEventListener("click", toggleRecording);
 circleSend.addEventListener("click", sendCircle);
 
 async function openCircleModal() {
+  inputEl.blur();
   if (!currentPeer || !messagesRef) {
     alert("Открой чат сначала");
     return;
