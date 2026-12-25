@@ -953,7 +953,10 @@ function listenHistory(ref, chatId) {
           row = {wrap, msg};
           rows.set(id, row);
           if (initial) fragment.append(wrap);
-          else previous.after(wrap);
+          else {
+            if (!more.loading && !previous.nextElementSibling) wrap.classList.add("arriving");
+            previous.after(wrap);
+          }
           if (msg.uid === uid && id > (first?.dataset.msgId || "")) sent = true;
         } else {
           if (row.msg.readBy?.[currentPeer.uid] !== msg.readBy?.[currentPeer.uid] ||

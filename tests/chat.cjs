@@ -128,6 +128,7 @@ async function run(browser) {
   });
   console.log("First page", measurement);
   assert.equal(measurement.count, 40);
+  assert.equal(await page.locator(".message-wrap.arriving").count(), 0);
   assert.equal(
     await page.locator(".message-wrap .text").first().textContent(),
     "test 960 https://example.com",
@@ -145,6 +146,7 @@ async function run(browser) {
   await page.waitForFunction(() =>
     document.querySelector("#messages").textContent.includes("Hello!"),
   );
+  assert.equal(await page.locator(".arriving.mine .text").last().textContent(), "Hello!");
   assert.equal(await admin("users/" + other + "/chats/" + chat + "/unread"), 1);
   await page.evaluate(
     async ({ chat, group, me, other, third }) => {
@@ -313,8 +315,18 @@ async function run(browser) {
     "group.html?id=" + group,
   ]) {
     await page.goto("http://localhost:5555/" + file);
-    if (file === "index.html")
+    await page.waitForSelector(".liquid-sky .waves");
+    if (file === "index.html") {
       await page.locator('[data-tab="password"].auth-tab').tap();
+      await page.waitForSelector(".liquid-sky.lit");
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.waitForSelector(".liquid-sky.lit", { state: "detached" });
+      await page.mouse.move(80, 120);
+      await page.waitForTimeout(100);
+      assert.equal(await page.locator(".lit").count(), 0);
+      assert.equal(await page.locator(".far-wave").evaluate(el => getComputedStyle(el).animationName), "none");
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+    }
     await page.waitForTimeout(200);
     const overflow = await page.evaluate(() =>
       [
