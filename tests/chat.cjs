@@ -278,9 +278,9 @@ async function run(browser) {
   );
   await page.locator("#menuCancel").tap();
   await page.waitForTimeout(300);
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const row = messagesEl.querySelector(".message-wrap:last-child .message");
-    function swipe(x, y, endX, endY, finish = "touchend") {
+    async function swipe(x, y, endX, endY, finish = "touchend") {
       for (const [type, clientX, clientY] of [
         ["touchstart", x, y],
         ["touchmove", endX, endY],
@@ -291,17 +291,18 @@ async function run(browser) {
           value: [{ clientX, clientY }],
         });
         row.dispatchEvent(event);
+        if (type === "touchmove") await new Promise(requestAnimationFrame);
       }
     }
-    swipe(220, 300, 150, 302, "touchcancel");
-    swipe(220, 300, 150, 100);
+    await swipe(220, 300, 150, 302, "touchcancel");
+    await swipe(220, 300, 150, 100);
     if (replyTo) throw Error("Cancelled/vertical swipe");
-    swipe(220, 300, 140, 302);
+    await swipe(220, 300, 140, 302);
     if (!replyTo) throw Error("Missing reply");
     inputEl.value = "draft";
-    swipe(50, 300, 180, 302);
-    if (currentPeer) throw Error("Back failed");
+    await swipe(50, 300, 180, 302);
   });
+  await page.waitForFunction(() => !currentPeer && !screenChatsEl.classList.contains("peeking"));
   await page.locator('#chatList [data-chat-id="' + chat + '"]').tap();
   assert.equal(await page.inputValue("#messageInput"), "draft");
   console.log("PASS phone layouts, keyboard resize, menu, swipe and draft");
@@ -315,17 +316,25 @@ async function run(browser) {
     "group.html?id=" + group,
   ]) {
     await page.goto("http://localhost:5555/" + file);
-    await page.waitForSelector(".liquid-sky .waves");
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement)
+      .getPropertyValue("--phone-glass").trim()), "1");
     if (file === "index.html") {
+      await page.evaluate(() => {
+        window.flashes = 0;
+        document.addEventListener("animationstart", event => {
+          if (event.animationName === "flash") window.flashes++;
+        });
+      });
       await page.locator('[data-tab="password"].auth-tab').tap();
-      await page.waitForSelector(".liquid-sky.lit");
+      await page.waitForFunction(() => window.flashes > 0);
       await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.waitForSelector(".liquid-sky.lit", { state: "detached" });
-      await page.mouse.move(80, 120);
+      await page.waitForSelector(".glass-flash", { state: "detached" });
+      const count = await page.evaluate(() => window.flashes);
+      await page.locator('[data-tab="link"].auth-tab').tap();
       await page.waitForTimeout(100);
-      assert.equal(await page.locator(".lit").count(), 0);
-      assert.equal(await page.locator(".far-wave").evaluate(el => getComputedStyle(el).animationName), "none");
+      assert.equal(await page.evaluate(() => window.flashes), count);
       await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.locator('[data-tab="password"].auth-tab').tap();
     }
     await page.waitForTimeout(200);
     const overflow = await page.evaluate(() =>
@@ -348,6 +357,22 @@ async function run(browser) {
   assert.deepEqual(errors, []);
   console.log("PASS page, history, send, group, receipts, link search");
   await page.close();
+
+  const desktop = await browser.newPage({ serviceWorkers: "block" });
+  await desktop.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.host !== "localhost:5555" || url.pathname.startsWith("/scripts/") && url.pathname !== "/scripts/glass.js")
+      return route.fulfill({ contentType: "text/javascript", body: "" });
+    return route.fulfill({ path: path.join(root, url.pathname.slice(1)) });
+  });
+  for (const width of [1366, 390]) {
+    await desktop.setViewportSize({ width, height: 844 });
+    await desktop.goto("http://localhost:5555/index.html");
+    assert.equal(await desktop.evaluate(() => getComputedStyle(document.documentElement)
+      .getPropertyValue("--phone-glass")), "");
+  }
+  await desktop.close();
+  console.log("PASS glass only on touch phones, reduced motion and desktop isolation");
 }
 (async () => {
   const browser = process.argv.includes("--webkit")

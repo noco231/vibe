@@ -43,10 +43,13 @@
   let gesture;
   let moveFrame = 0;
   const passive = {passive: true};
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  let settling;
   function paint() {
     moveFrame = 0;
     if (!gesture?.target) return;
     const {target, back, dx} = gesture;
+    if (back && phoneLayout.matches) screenChatsEl.classList.add("peeking");
     const distance = back ? Math.max(0, dx) : Math.max(-86, Math.min(0, dx));
     target.style.transform = "translate3d(" + distance + "px,0,0)";
     if (!back) target.classList.toggle("swipe-ready", dx <= -58);
@@ -58,12 +61,27 @@
     cancelAnimationFrame(moveFrame);
     moveFrame = 0;
     if (!target) return;
+    const from = target.style.transform;
     target.style.transform = "";
     target.classList.remove("swipe-ready");
-    if (cancelled || peer !== currentPeer || !target.isConnected) return;
-    if (back) {
-      if (dx > Math.min(100, innerWidth * .23)) backBtn.click();
-    } else if (dx <= -58) {
+    const valid = !cancelled && peer === currentPeer && target.isConnected;
+    const leave = valid && back && dx > Math.min(100, innerWidth * .23);
+    if (from && phoneLayout.matches && !reduce.matches && target.isConnected) {
+      const end = leave ? "translateX(100%)" : "translateX(0)";
+      settling = target.animate([{transform: from}, {transform: end}],
+        {duration: leave ? 170 : 210, easing: "cubic-bezier(.16,.84,.32,1)", fill: "forwards"});
+      settling.onfinish = event => {
+        if (settling !== event.target) return;
+        if (leave && peer === currentPeer && phoneLayout.matches) backBtn.click();
+        settling.cancel();
+        settling = null;
+        screenChatsEl.classList.remove("peeking");
+      };
+    } else {
+      if (leave) backBtn.click();
+      screenChatsEl.classList.remove("peeking");
+    }
+    if (valid && !back && dx <= -58) {
       const msg = target.messageData;
       target.dataset.swiped = "true";
       setTimeout(() => delete target.dataset.swiped, 350);
@@ -75,6 +93,9 @@
   }
   messagesEl.addEventListener("touchstart", e => {
     finish(true);
+    settling?.cancel();
+    settling = null;
+    screenChatsEl.classList.remove("peeking");
     if (!currentPeer || e.touches.length !== 1 || e.target.closest("a, button, video")) return;
     const {clientX: x, clientY: y} = e.touches[0];
     gesture = {x, y, dx: 0, peer: currentPeer, row: e.target.closest(".message-wrap")};

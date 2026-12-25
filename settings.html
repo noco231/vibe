@@ -10,7 +10,9 @@
   <title>Настройки — My Messenger</title>
   <link rel="stylesheet" href="style/pages.css">
   <link rel="stylesheet" href="style/mobile.css">
-  <link rel="stylesheet" href="style/glass.css">
+  <link rel="stylesheet" id="phone-glass" href="style/glass.css"
+        media="(pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-height: 510px)">
+  <script defer src="scripts/glass.js"></script>
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#4f7cf7">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
@@ -30,8 +32,11 @@
 </head>
 <body>
 
-  <div class="liquid-sky" aria-hidden="true"></div>
-  <script src="scripts/glass.js" async></script>
+  <div class="bg-blobs">
+    <div class="blob blob-1"></div>
+    <div class="blob blob-2"></div>
+    <div class="blob blob-3"></div>
+  </div>
 
   <div class="page">
     <header class="page-header">

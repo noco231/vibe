@@ -2,6 +2,7 @@
 
 // Экраны
 const wideLayout = window.matchMedia("(min-width: 768px) and (min-height: 511px), (min-width: 768px) and (pointer: fine)");
+const phoneLayout = window.matchMedia(document.getElementById("phone-glass")?.media || "not all");
 const drafts = new Map();
 const screenChatsEl = document.getElementById("screenChats");
 const screenChatEl  = document.getElementById("screenChat");
@@ -954,7 +955,7 @@ function listenHistory(ref, chatId) {
           rows.set(id, row);
           if (initial) fragment.append(wrap);
           else {
-            if (!more.loading && !previous.nextElementSibling) wrap.classList.add("arriving");
+            if (phoneLayout.matches && !more.loading && !previous.nextElementSibling) wrap.classList.add("arriving");
             previous.after(wrap);
           }
           if (msg.uid === uid && id > (first?.dataset.msgId || "")) sent = true;
@@ -1338,6 +1339,7 @@ wideLayout.addEventListener("change", event => {
   else showChatScreen();
 });
 function showChatScreen() {
+  screenChatsEl.classList.remove("returning");
   screenChatsEl.style.display = "none";
   screenChatEl.style.display = "flex";
 }
@@ -1363,6 +1365,9 @@ function closeConversation() {
 }
 
 backBtn.addEventListener("click", () => {
+  if (phoneLayout.matches && !screenChatsEl.classList.contains("peeking")) {
+    screenChatsEl.classList.add("returning");
+  }
   closeConversation();
   closeChatSearch();
   scheduleList();

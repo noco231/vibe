@@ -1,5 +1,5 @@
 // Only cache the Vibe app shell. Keep profile data, tokens and API traffic out of Cache Storage.
-const CACHE_NAME = "vibe-shell-v5";
+const CACHE_NAME = "vibe-shell-v6";
 const URLS_TO_CACHE = [
   "./",
   "./index.html",

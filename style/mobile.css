@@ -14,6 +14,13 @@
   html { -webkit-text-size-adjust: 100%; }
   button, a, .chat-item, .message { touch-action: manipulation; }
   body input:not([type=checkbox]), body textarea, body select { font-size: 16px; min-width: 0; }
+  .blob { display: none; }
+  body .bg-blobs {
+    background:
+      radial-gradient(ellipse at 0% 5%, color-mix(in srgb, var(--blob-1) 32%, transparent), transparent 60%),
+      radial-gradient(ellipse at 100% 80%, color-mix(in srgb, var(--blob-2) 20%, transparent), transparent 55%),
+      linear-gradient(var(--bg-top), var(--bg-bottom)) !important;
+  }
   .page, .auth-box, .message, .msg-ticks, .chat-item, .icon-btn, .chat-footer input,
   .chat-search-panel, .search-panel input, .avatar, .msg-actions, .form-block, .auth-box input {
     -webkit-backdrop-filter: none;
