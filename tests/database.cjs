@@ -90,7 +90,9 @@ test("Vibe access rules and atomic fan-out", { timeout: 20000 }, async (t) => {
     const send = bob.child(target + "2").set({ ...message, uid: b });
     if (id === channel) await denied(send);
     else await send;
-    await outsider.child("chats/" + id + "/info/members/" + c).set(true);
+    await denied(outsider.child("chats/" + id + "/info/members/" + c).set(true));
+    await denied(outsider.child(target).once("value"));
+    await alice.child("chats/" + id + "/info/members/" + c).set(true);
     assert.equal((await outsider.child(target).once("value")).val().uid, a);
     await alice.update({
       ["chats/" + id]: null,
