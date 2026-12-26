@@ -807,7 +807,7 @@ function renderFound(found, failed) {
     return;
   }
   found.slice(0, 10).forEach(([uid, u]) => {
-    const displayName = u.nick || u.email;
+    const displayName = u.nick || u.email || "Пользователь";
     const letter = (displayName || "?")[0].toUpperCase();
     const hue = [...uid].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
     const avatarStyle = u.avatarBase64
