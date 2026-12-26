@@ -1033,7 +1033,7 @@ async function publish(chatId, data, media) {
     updates[path + "lastId"] = id;
     if (member !== uid) updates[path + "unread"] = firebase.database.ServerValue.increment(1);
     else if (!data.forwarded) updates[path + "unread"] = 0;
-    if (direct && member !== uid) updates[path + "peerName"] = currentUser.email;
+    if (direct && member !== uid) updates[path + "peerName"] = (await window.myProfile)?.nick || "Собеседник";
     if (!direct) {
       updates[path + "chatType"] = info.type;
       updates[path + "chatName"] = info.name;
