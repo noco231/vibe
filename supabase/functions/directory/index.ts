@@ -41,11 +41,11 @@ Deno.serve(async req => {
   }
   const q = input?.action === "search" && typeof input.q === "string" && input.q.trim().toLowerCase();
   if (!q || q.length < 2 || q.length > 128 || /[\x00-\x1f*]/.test(q)) return reply(400);
-  url.searchParams.set("select", "uid,nick,email");
+  url.searchParams.set("select", "uid,nick");
   url.searchParams.set("uid", "neq." + uid);
-  url.searchParams.set("search_text", "like.%" + q.replace(/[\\%_]/g, "\\$&") + "%");
+  url.searchParams.set("nick", "ilike.%" + q.replace(/[\\%_]/g, "\\$&") + "%");
   url.searchParams.set("limit", "10");
-  url.searchParams.set("order", "nick.asc,email.asc");
+  url.searchParams.set("order", "nick.asc,uid.asc");
   const res = await fetch(url, { headers });
   return res.ok ? reply(200, await res.json()) : reply(502);
 });
