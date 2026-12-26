@@ -9,7 +9,7 @@
           ".validate": "newData.isString() && newData.val().length <= 128"
         },
         "email": {
-          ".read": "auth != null",
+          ".read": "auth != null && auth.uid === $uid",
           ".write": "auth != null && auth.uid === $uid",
           ".validate": "newData.val() === auth.token.email"
         },
@@ -67,12 +67,12 @@
       "$chat": {
         ".write": "auth != null && $chat.matches(/^-[a-zA-Z0-9_-]{19}$/) && root.child('chats').child($chat).child('info').child('admins').child(auth.uid).val() === true && !newData.exists()",
         "info": {
-          ".read": "auth != null && $chat.matches(/^-[a-zA-Z0-9_-]{19}$/)",
+          ".read": "auth != null && $chat.matches(/^-[a-zA-Z0-9_-]{19}$/) && data.child('members').child(auth.uid).val() === true",
           ".write": "auth != null && $chat.matches(/^-[a-zA-Z0-9_-]{19}$/) && !data.exists() && newData.child('createdBy').val() === auth.uid && newData.child('admins').child(auth.uid).val() === true && newData.child('members').child(auth.uid).val() === true",
           ".validate": "newData.hasChildren(['type','name','members','admins','createdBy']) && newData.child('name').isString() && (newData.child('type').val() === 'group' || newData.child('type').val() === 'channel')",
           "members": {
             "$uid": {
-              ".write": "auth != null && auth.uid === $uid && $chat.matches(/^-[a-zA-Z0-9_-]{19}$/) && root.child('chats').child($chat).child('info').exists() && newData.val() === true",
+              ".write": "auth != null && $chat.matches(/^-[a-zA-Z0-9_-]{19}$/) && root.child('chats').child($chat).child('info/admins').child(auth.uid).val() === true && newData.val() === true",
               ".validate": "newData.val() === true"
             }
           }
