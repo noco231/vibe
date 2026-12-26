@@ -1,15 +1,19 @@
 // Профиль читается по полям, без списка чатов и чужих превью.
 const profileFields = ["nick", "email", "avatarBase64", "lastSeen"];
+
 function validUid(uid) {
   return typeof uid === "string" && /^[a-zA-Z0-9]{28}$/.test(uid);
 }
+
 function safeAvatar(value) {
   return typeof value === "string" && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null;
 }
+
 async function readProfile(uid, fields = profileFields) {
   if (!validUid(uid)) return {};
   const data = {};
   await Promise.all(fields.map(async field => {
+    if (field === "email" && uid !== auth.currentUser?.uid) return;
     const value = (await db.ref("users/" + uid + "/" + field).once("value")).val();
     data[field] = field === "avatarBase64" ? safeAvatar(value) : value;
   }));
@@ -75,15 +79,18 @@ function openDrawer() {
   if (drawerEl) drawerEl.classList.add("open");
   if (drawerOverlayEl) drawerOverlayEl.classList.add("open");
 }
+
 function closeDrawer() {
   if (drawerEl) drawerEl.classList.remove("open");
   if (drawerOverlayEl) drawerOverlayEl.classList.remove("open");
 }
+
 if (menuBtnEl) menuBtnEl.addEventListener("click", openDrawer);
 if (drawerOverlayEl) drawerOverlayEl.addEventListener("click", closeDrawer);
 
 // Выход
 const logoutBtnEl = document.getElementById("drawerLogout");
+
 if (logoutBtnEl) {
   logoutBtnEl.addEventListener("click", () => {
     const u = window.__user;
