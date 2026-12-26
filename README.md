@@ -1,8 +1,4 @@
 <p align="center">
-  <img src="banner.png" width="100%" alt="AirDrop Connect">
-</p>
-
- <p align="center">
   <img src="icons/icon-512.png" width="130" alt="Vibe">
 </p>
 
